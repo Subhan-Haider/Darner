@@ -22,8 +22,9 @@
 //! record and checks its magic, key, path and CRC before it is served; one
 //! that fails is dropped from the index and decoded again.
 //!
-//! Entries are written by one thread from a queue of at most 256 MiB of
-//! decoded bytes; a result that does not fit is not stored (counted). The
+//! The writer queues at most 32 MiB of decoded bytes on PCs with up to
+//! 16 GiB of RAM and 256 MiB otherwise. If a copy cannot be queued, the
+//! title still receives its result without waiting for the writer. The
 //! store stops taking entries at `DARNER_DSTORAGE_CACHE_GB` of data
 //! (256 by default).
 
@@ -57,8 +58,6 @@ const INDEX_RECORD: usize = KEY + 8 + 4 + 4 + 4 + 4;
 const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"LDSR");
 /// Magic, path length, key.
 const RECORD_HEAD: usize = 4 + 4 + KEY;
-/// Decoded bytes waiting for the writer.
-const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
@@ -130,10 +129,20 @@ type IndexMap = HashMap<Key, Loc, BuildHasherDefault<KeyHasher>>;
 struct Store {
     data: PathBuf,
     cap: u64,
+    queue_bytes: u64,
     /// By the exact 48-byte request key: where the entry's data record is.
     index: RwLock<IndexMap>,
     queue: Mutex<VecDeque<Entry>>,
     wake: Condvar,
+}
+
+/// On the smallest worker tier, bound optional cache copies to one default
+/// staging buffer. This does not reduce the scheduler's read budget.
+fn queue_budget(ram_gib: Option<u64>) -> u64 {
+    match ram_gib {
+        Some(0..=16) => super::STAGING,
+        _ => 256 << 20,
+    }
 }
 
 impl Store {
@@ -141,6 +150,7 @@ impl Store {
         Self {
             data: dir.join("data.bin"),
             cap,
+            queue_bytes: queue_budget(super::total_ram_gib()),
             index: RwLock::new(IndexMap::default()),
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
@@ -641,20 +651,47 @@ impl Ahead {
     }
 }
 
-/// Per-thread reader handle and reusable scratch buffer for cache hits.
+/// Per-worker cache handle and a buffer shared by cache and archive reads.
 struct Reader {
     ahead: Ahead,
     open: Option<(PathBuf, std::fs::File)>,
     scratch: Vec<u8>,
+    retain_limit: usize,
 }
 
 impl Reader {
-    const fn new() -> Self {
+    fn new(ram_gib: Option<u64>) -> Self {
         Self {
-            ahead: Ahead { end: None, base: 0, bytes: Vec::new(), valid: 0, streak: 0 },
+            ahead: Ahead::default(),
             open: None,
             scratch: Vec::new(),
+            // Keep a 2 MiB texture plus room for its header and path on the
+            // smallest worker tier. This limits retention, not read size.
+            retain_limit: match ram_gib {
+                Some(0..=16) => (2 << 20) + (64 << 10),
+                _ => SCRATCH_RETAIN_CAP,
+            },
         }
+    }
+
+    /// Large records use a temporary allocation. Growing the usual buffer
+    /// past its limit would copy its old bytes, then discard it on return.
+    fn take_scratch(&mut self, need: usize) -> Option<Vec<u8>> {
+        if need > self.retain_limit {
+            let mut outlier = Vec::new();
+            outlier.try_reserve_exact(need).ok()?;
+            outlier.resize(need, 0);
+            return Some(outlier);
+        }
+        let buf = &mut self.scratch;
+        if need > buf.capacity() {
+            let target = (buf.capacity() * 2).max(need).min(self.retain_limit);
+            buf.try_reserve_exact(target - buf.len()).ok()?;
+        }
+        if need > buf.len() {
+            buf.resize(need, 0);
+        }
+        Some(std::mem::take(buf))
     }
 
     fn file_for(&mut self, path: &Path) -> Option<(&std::fs::File, &mut Ahead)> {
@@ -672,31 +709,43 @@ impl Reader {
     }
 
     fn return_scratch(&mut self, buf: Vec<u8>) {
-        if buf.capacity() <= SCRATCH_RETAIN_CAP && buf.capacity() > self.scratch.capacity() {
+        if buf.capacity() <= self.retain_limit && buf.capacity() > self.scratch.capacity() {
             self.scratch = buf;
         }
     }
 }
 
 thread_local! {
-    static READER: RefCell<Reader> = const { RefCell::new(Reader::new()) };
+    static READER: RefCell<Reader> = RefCell::new(Reader::new(super::total_ram_gib()));
 }
 
-/// A stored result read back: the thread-local scratch buffer returned on
-/// drop, and the slice of decoded bytes inside it.
-pub(crate) struct Stored {
+/// Only the valid range belongs to this request. The worker can read a
+/// smaller chunk into the same allocation without exposing stale bytes.
+pub(super) struct ReadBuffer {
     record: Vec<u8>,
     start: usize,
     end: usize,
 }
 
-impl Stored {
-    pub(crate) fn bytes(&self) -> &[u8] {
+impl ReadBuffer {
+    /// An archive read reuses the same storage as a cache hit. On a short
+    /// read, drop the buffer without exposing the partial data to the title.
+    pub(super) fn from_file(request: &Request) -> Result<Self, super::HRESULT> {
+        let end = request.source_size as usize;
+        let record = READER
+            .with(|cell| cell.borrow_mut().take_scratch(end))
+            .ok_or(super::E_OUTOFMEMORY)?;
+        let mut input = Self { record, start: 0, end };
+        super::read_into(request, &mut input.record[..end])?;
+        Ok(input)
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
         &self.record[self.start..self.end]
     }
 }
 
-impl Drop for Stored {
+impl Drop for ReadBuffer {
     fn drop(&mut self) {
         let buf = std::mem::take(&mut self.record);
         if buf.capacity() <= SCRATCH_RETAIN_CAP && !buf.is_empty() {
@@ -709,10 +758,10 @@ impl Drop for Stored {
     }
 }
 
-/// Why a stored result was not served: this thread has no handle on the
-/// data file, or the record did not check (dropped from the index).
+/// Missing handles and scratch allocation failures are transient. Only
+/// invalid records are removed from the index.
 enum Unread {
-    NoReader,
+    Unavailable,
     Bad,
 }
 
@@ -726,9 +775,22 @@ impl Drop for Kept {
     }
 }
 
+/// Charge before copying so simultaneous decodes share the same limit.
+/// A failed allocation must also return its charge. Kept owns it on success.
+fn copy_for_writer(bytes: &[u8], pending: &AtomicU64, limit: u64) -> Option<Vec<u8>> {
+    let n = bytes.len() as u64;
+    let mut copy = Vec::new();
+    if pending.fetch_add(n, Relaxed) + n > limit || copy.try_reserve_exact(bytes.len()).is_err() {
+        pending.fetch_sub(n, Relaxed);
+        return None;
+    }
+    copy.extend_from_slice(bytes);
+    Some(copy)
+}
+
 impl Wanted<'_> {
     /// The stored result, checked, if there is one.
-    pub(crate) fn get(&self) -> Option<Stored> {
+    pub(super) fn get(&self) -> Option<ReadBuffer> {
         if STATE.load(Acquire) != READY {
             UNREADY.fetch_add(1, Relaxed);
             return None;
@@ -737,7 +799,7 @@ impl Wanted<'_> {
         self.get_from(store)
     }
 
-    fn get_from(&self, store: &Store) -> Option<Stored> {
+    fn get_from(&self, store: &Store) -> Option<ReadBuffer> {
         let Some(loc) = store.index.read().unwrap_or_else(|e| e.into_inner()).get(&self.key).copied() else {
             MISSES.fetch_add(1, Relaxed);
             return None;
@@ -748,7 +810,7 @@ impl Wanted<'_> {
                 HIT_BYTES.fetch_add(u64::from(loc.len), Relaxed);
                 Some(stored)
             }
-            Err(Unread::NoReader) => {
+            Err(Unread::Unavailable) => {
                 UNREADY.fetch_add(1, Relaxed);
                 None
             }
@@ -765,24 +827,18 @@ impl Wanted<'_> {
 
     /// Reads and checks the record at `loc`, through this thread's own
     /// handle on the data file and reusable scratch buffer.
-    fn read(&self, store: &Store, loc: Loc) -> Result<Stored, Unread> {
+    fn read(&self, store: &Store, loc: Loc) -> Result<ReadBuffer, Unread> {
         let need = loc.record_len() as usize;
         let (mut record, read) = READER.with(|cell| {
             let mut reader = cell.borrow_mut();
-            let mut record = std::mem::take(&mut reader.scratch);
+            let mut record = reader.take_scratch(need).ok_or(Unread::Unavailable)?;
             let Some((file, ahead)) = reader.file_for(&store.data) else {
                 reader.return_scratch(record);
-                return (Vec::new(), None);
+                return Err(Unread::Unavailable);
             };
-            if record.len() < need {
-                record.resize(need, 0);
-            }
             let ok = ahead.read(file, &mut record[..need], loc.offset).is_ok();
-            (record, Some(ok))
-        });
-        let Some(read) = read else {
-            return Err(Unread::NoReader);
-        };
+            Ok((record, ok))
+        })?;
         let start = RECORD_HEAD + loc.path_len as usize;
         let slice = &record[..need];
         let ok = read
@@ -792,7 +848,7 @@ impl Wanted<'_> {
             && slice[RECORD_HEAD..start] == *self.file.path.as_bytes()
             && zlib_rs::crc32::crc32(0, &slice[start..]) == loc.crc;
         if ok {
-            Ok(Stored { record, start, end: need })
+            Ok(ReadBuffer { record, start, end: need })
         } else {
             READER.with(|cell| cell.borrow_mut().return_scratch(std::mem::take(&mut record)));
             Err(Unread::Bad)
@@ -808,13 +864,12 @@ impl Wanted<'_> {
             OVER_CAP.fetch_add(1, Relaxed);
             return None;
         }
-        let n = bytes.len() as u64;
-        if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
-            PENDING.fetch_sub(n, Relaxed);
+        let limit = STORE.get()?.queue_bytes;
+        let Some(copy) = copy_for_writer(bytes, &PENDING, limit) else {
             DROPPED.fetch_add(1, Relaxed);
             return None;
-        }
-        Some(Kept(bytes.to_vec()))
+        };
+        Some(Kept(copy))
     }
 
     /// Hands a request's decoded bytes (its decode and destination done) to
@@ -964,6 +1019,25 @@ mod tests {
     }
 
     #[test]
+    fn small_ram_writer_rejects_only_the_excess_and_recovers_space() {
+        assert_eq!(queue_budget(Some(15)), 32 << 20);
+        let limit = queue_budget(Some(16));
+        assert_eq!(limit, 32 << 20);
+        assert_eq!(queue_budget(Some(17)), 256 << 20);
+        assert_eq!(queue_budget(None), 256 << 20);
+
+        let pending = AtomicU64::new(limit - 3);
+        let first = copy_for_writer(b"abc", &pending, limit).unwrap();
+        assert_eq!(first.as_slice(), b"abc");
+        assert!(copy_for_writer(b"d", &pending, limit).is_none());
+        assert_eq!(pending.load(Relaxed), limit);
+        // Simulate the writer finishing the first entry, using a private counter.
+        pending.fetch_sub(first.len() as u64, Relaxed);
+        assert_eq!(copy_for_writer(b"ef", &pending, limit).unwrap().as_slice(), b"ef");
+        assert_eq!(pending.load(Relaxed), limit - 1);
+    }
+
+    #[test]
     fn sequential_window_handles_random_reads_short_tail_and_eof() {
         let tmp = TempDir::new("ahead");
         let path = tmp.0.join("ahead.bin");
@@ -1042,6 +1116,27 @@ mod tests {
     }
 
     #[test]
+    fn small_ram_reader_keeps_its_regular_buffer_across_large_reads() {
+        let mut reader = Reader::new(Some(16));
+        let limit = (2 << 20) + (64 << 10);
+        assert_eq!(reader.retain_limit, limit);
+        assert_eq!(Reader::new(Some(32)).retain_limit, SCRATCH_RETAIN_CAP);
+        assert_eq!(Reader::new(None).retain_limit, SCRATCH_RETAIN_CAP);
+
+        let first = reader.take_scratch((1 << 20) + (128 << 10)).unwrap();
+        reader.return_scratch(first);
+        let normal = reader.take_scratch((2 << 20) + 128).unwrap();
+        assert!(normal.capacity() <= limit);
+        let ptr = normal.as_ptr();
+        reader.return_scratch(normal);
+        let large = reader.take_scratch((4 << 20) + 128).unwrap();
+        assert_eq!(large.len(), (4 << 20) + 128);
+        reader.return_scratch(large);
+        assert!(reader.take_scratch(usize::MAX).is_none());
+        assert_eq!(reader.take_scratch(4096).unwrap().as_ptr(), ptr);
+    }
+
+    #[test]
     fn reader_scratch_buffer_reused_and_outlier_not_retained() {
         let dir = TempDir::new("scratch");
         let store = Store::new(&dir.0, 64 << 20);
@@ -1083,6 +1178,9 @@ mod tests {
             retained_cap <= SCRATCH_RETAIN_CAP,
             "oversized buffer ({retained_cap}) must not be retained in TLS"
         );
+        let after = w_normal.get_from(&store).expect("normal read after outlier");
+        assert_eq!(after.record.as_ptr() as usize, first_ptr);
+        assert_eq!(after.bytes(), normal.as_slice());
     }
 
     #[test]
@@ -1094,7 +1192,7 @@ mod tests {
         let entry = make_entry(&file, 0x400, payload.clone());
         let wanted = Wanted { key: entry.key, file: &file };
 
-        // Before `data.bin` exists, `read` returns `NoReader` without permanently
+        // Before `data.bin` exists, `read` returns `Unavailable` without permanently
         // poisoning the thread-local reader handle.
         let dummy_loc = Loc {
             offset: HEADER,
@@ -1102,7 +1200,7 @@ mod tests {
             len: payload.len() as u32,
             crc: zlib_rs::crc32::crc32(0, &payload),
         };
-        assert!(matches!(wanted.read(&store, dummy_loc), Err(Unread::NoReader)));
+        assert!(matches!(wanted.read(&store, dummy_loc), Err(Unread::Unavailable)));
 
         // Once the store is created, the same thread immediately succeeds.
         let mut files = load(&store, &dir.0).expect("load store");

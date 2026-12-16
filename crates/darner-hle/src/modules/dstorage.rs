@@ -23,7 +23,6 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
@@ -1223,13 +1222,11 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         // Opening title pages before file I/O leaves them exposed throughout
         // the disk wait, and reports a write even if no bytes could be read.
         let bytes = if options & MEMORY_SOURCE == 0 {
-            let mut data = vec![0; size];
-            read_into(request, &mut data).map_err(|hr| fail(hr, "reading the plain source"))?;
-            Some(data)
+            Some(store::ReadBuffer::from_file(request).map_err(|hr| fail(hr, "reading the plain source"))?)
         } else { None };
         return stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
-                if let Some(data) = &bytes { out.copy_from_slice(data); }
+                if let Some(data) = &bytes { out.copy_from_slice(data.bytes()); }
                 else { read_into(request, out)?; }
                 Ok(size)
             })
@@ -1247,7 +1244,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         if store::check() {
             let mut decoded = vec![0; size];
             let n = unpacked_source(request, bc)
-                .and_then(|source| unpack(request, bc, tables, &source, &mut decoded))
+                .and_then(|source| unpack(request, bc, tables, source.bytes(), &mut decoded))
                 .ok();
             wanted.checked(request, bytes, n.map(|n| &decoded[..n]));
         }
@@ -1264,7 +1261,10 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
-            let n = unpack(request, bc, tables, &source, out)?;
+            let n = unpack(request, bc, tables, source.bytes(), out)?;
+            // Return the file buffer or free the inflate buffer before the cache copy.
+            // The decoded bytes already belong to the destination.
+            drop(source);
             if let Some(wanted) = &wanted {
                 kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
             }
@@ -1296,15 +1296,33 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
         .as_ref()
 }
 
+/// File reads use worker scratch. Memory input stays borrowed from the
+/// request, and the optional inflation step owns its separate output.
+enum Source<'a> {
+    Memory(&'a [u8]),
+    File(store::ReadBuffer),
+    Inflated(Vec<u8>),
+}
+
+impl Source<'_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Memory(bytes) => bytes,
+            Self::File(input) => input.bytes(),
+            Self::Inflated(bytes) => bytes,
+        }
+    }
+}
+
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<Source<'_>, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
+        let n = inflate(source.bytes(), &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        return Ok(Source::Inflated(packed));
     }
     Ok(source)
 }
@@ -1407,17 +1425,15 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source(request: &Request) -> Result<Source<'_>, HRESULT> {
     let _zone = darner_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(Source::Memory(bytes));
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    store::ReadBuffer::from_file(request).map(Source::File)
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1680,6 +1696,19 @@ mod queue_tests {
             assert_eq!(out[..], bytes[48..64]);
             assert_eq!(read_from(&request(56), &mut out), Err(END_OF_FILE));
         }
+        // A failed file read must return the worker's buffer. A subsequent
+        // shorter request must see only its own bytes, even after partial I/O.
+        let full = request(48);
+        let first = read_source(&full).unwrap();
+        let ptr = first.bytes().as_ptr();
+        assert_eq!(first.bytes(), &bytes[48..64]);
+        drop(first);
+        assert!(matches!(read_source(&request(56)), Err(END_OF_FILE)));
+        let small = Request { source_size: 5, ..request(12) };
+        let last = read_source(&small).unwrap();
+        assert_eq!(last.bytes().as_ptr(), ptr);
+        assert_eq!(last.bytes(), &bytes[12..17]);
+        drop(last);
         // SAFETY: created above and not shared.
         assert!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().is_empty());
         release::<File>(file.cast());
