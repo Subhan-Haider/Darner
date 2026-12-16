@@ -337,21 +337,29 @@ mod title_io {
         }
     }
 
-    /// The flags an open goes to the host with; the first open of each kind
-    /// of flags is logged with its path.
-    pub(super) fn flags(path: &str, access: u32, flags: u32) -> u32 {
+    /// Use the same tracing target as the open and read events below.
+    pub(super) fn reporting() -> bool {
+        tracing::enabled!(tracing::Level::INFO)
+    }
+
+    /// Only decode the path for the first reported open of each kind.
+    pub(super) fn flags(path: impl FnOnce() -> String, access: u32, flags: u32) -> u32 {
         let out = sent(access, flags, buffered());
+        if !reporting() {
+            return out;
+        }
         let read_only = access & WRITES == 0;
         static KINDS: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
         let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
         let kind = (flags & 0xFFFF_0000, read_only);
         if !kinds.contains(&kind) {
             kinds.push(kind);
+            drop(kinds);
             tracing::info!(
                 flags = format_args!("{flags:#010x}"),
                 sent = format_args!("{out:#010x}"),
                 access = format_args!("{access:#010x}"),
-                path,
+                path = %path(),
                 "title file opened, the first with these flags"
             );
         }
@@ -394,6 +402,18 @@ mod title_io {
     }
 
     #[test]
+    fn quiet_opens_keep_the_flag_policy_without_decoding_paths() {
+        tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
+            assert!(!reporting());
+            for access in [0x8000_0000, 0x4000_0000] {
+                let requested = NO_BUFFERING | RANDOM_ACCESS;
+                let actual = flags(|| panic!("unused file name"), access, requested);
+                assert_eq!(actual, sent(access, requested, buffered()));
+            }
+        });
+    }
+
+    #[test]
     fn read_only_opens_lose_no_buffering_and_random_access() {
         const READ: u32 = 0x8000_0000;
         assert_eq!(sent(READ, NO_BUFFERING, true), 0);
@@ -417,7 +437,7 @@ pub extern "system" fn CreateFileW(
     template: Handle,
 ) -> Handle {
     let p = wide(path);
-    let flags = title_io::flags(&shown(p.ptr()), access, flags);
+    let flags = title_io::flags(|| shown(p.ptr()), access, flags);
     host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
@@ -440,7 +460,7 @@ pub extern "system" fn CreateFileA(
 ) -> Handle {
     match narrow(path) {
         Some(p) => {
-            let flags = title_io::flags(&shown(p.as_ptr()), access, flags);
+            let flags = title_io::flags(|| shown(p.as_ptr()), access, flags);
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 p.as_ptr(),
                 access,
@@ -452,13 +472,14 @@ pub extern "system" fn CreateFileA(
             )
         }
         None => {
-            let name = if path.is_null() {
-                String::new()
-            } else {
+            let name = || {
+                if path.is_null() {
+                    return String::new();
+                }
                 // SAFETY: the title passes a NUL-terminated path, or none.
                 unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned()
             };
-            let flags = title_io::flags(&name, access, flags);
+            let flags = title_io::flags(name, access, flags);
             host!("kernel32.dll", "CreateFileA": extern "system" fn(*const c_char, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 path,
                 access,
@@ -493,7 +514,7 @@ pub extern "system" fn CreateFile2(
             // SAFETY: as above, `size` bytes of it.
             unsafe { std::ptr::copy_nonoverlapping(params as *const u8, copy.as_mut_ptr(), size) };
             let flags = u32::from_le_bytes([copy[8], copy[9], copy[10], copy[11]]);
-            let sent = title_io::flags(&shown(p.ptr()), access, flags);
+            let sent = title_io::flags(|| shown(p.ptr()), access, flags);
             if sent != flags {
                 copy[8..12].copy_from_slice(&sent.to_le_bytes());
                 params = copy.as_ptr() as *const c_void;
@@ -719,22 +740,21 @@ pub extern "system" fn ReadFile(
     // Opened before the read; the consumers of the bytes are told once they
     // are in, whether the read succeeded or failed (part may be written).
     darner_gpu::kernel_write_begins(buffer as usize, len as usize);
-    let (done, error) = {
+    let report = title_io::reporting();
+    let (done, error, elapsed) = {
         // The kernel's write into a page that is not mapped fails the read
         // with no fault a handler could wait out: no change of the runtime's
         // takes a view under these bytes away meanwhile (a view is taken
         // away whole and mapped again to change one page of it, `xmem.rs`).
         // A read that completes later (overlapped) is not held.
         let _held = darner_gpu::title_memory_reading(buffer as usize, len as usize);
-        let began = std::time::Instant::now();
+        let began = report.then(std::time::Instant::now);
         let done = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
             file, buffer, len, read, overlapped,
         );
-        let ns = began.elapsed().as_nanos() as u64;
-        // SAFETY: plain call.
+        // SAFETY: capture the host error before any clock or tracing calls.
         let error = unsafe { GetLastError() };
-        title_io::read(len, ns);
-        (done, error)
+        (done, error, began.map(|start| start.elapsed()))
     };
     // An overlapped read still under way gets its bytes later, and nothing
     // here sees it end: its consumers are told now, before the bytes are in.
@@ -753,6 +773,10 @@ pub extern "system" fn ReadFile(
         }
     }
     darner_gpu::kernel_wrote(buffer as usize, len as usize);
+    // No memory mapping needs to wait for the log writer.
+    if let Some(elapsed) = elapsed {
+        title_io::read(len, elapsed.as_nanos() as u64);
+    }
     // The title reads the read's own error, not one of the telling's.
     // SAFETY: plain call.
     unsafe { SetLastError(error) };
