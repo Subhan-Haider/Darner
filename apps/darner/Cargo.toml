@@ -1,0 +1,61 @@
+[package]
+name = "darner"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+darner-core.workspace = true
+darner-pe.workspace = true
+darner-loader.workspace = true
+darner-hle.workspace = true
+darner-shader = { workspace = true, features = ["host"] }
+darner-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+darner-gpu.workspace = true
+mimalloc.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+darner-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Native SDK retrieval under Wine; the Windows PowerShell path is retained.
+sha2 = "0.10"
+tempfile = "3"
+# rustls with ring, not aws-lc: aws-lc's C sources put the builder's cargo paths into the exe.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "darner-core/diagnostics",
+    "darner-gpu/diagnostics",
+    "darner-hle/diagnostics",
+    "darner-loader/diagnostics",
+    "darner-shader/diagnostics",
+]
+# A Tracy profiler client (`darner-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["darner-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`darner-gpu` `aftermath.rs`, `DARNER_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["darner-hle/aftermath"]
+# The benchmark kit's remote block (`DARNER_REMOTE`), a benchmark tool through which
+# an outside program reads and writes the game's state. Off by default; never in a
+# release build.
+bench-remote = ["darner-hle/bench-remote"]
+
+[lints]
+workspace = true

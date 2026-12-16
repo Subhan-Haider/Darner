@@ -1,0 +1,70 @@
+# Notices and credits
+
+Darner is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). This file is the one place where the projects Darner's code comes from are named. Elsewhere in the code and docs they are called "the original base", "an earlier fork" or "an earlier project".
+
+## Where the code comes from
+
+- **The original base:** the `larp` source by CNF, commit `1c2a608` (GPL-3.0-or-later).
+- **The new base (branch `base-next`):** LarpCity, `github.com/larpcity/larp`, branch `main` at commit `0fb659f67` (GPL-3.0-or-later), which was built on the original base. Darner renamed it (crates, program, folders and `DARNER_*` switches) and carries its own changes on top.
+- **Earlier Darner:** the Darner `main` line on git.gtahub.st/TrustNo1/Darner (GPL-3.0-or-later). Its features are ported onto the new base as listed in [CARRY.md](CARRY.md).
+- **Earlier forks named by commit in code comments:**
+  - VIctory by Marvisak and contributors, `github.com/Marvisak/VIctory` (GPL-3.0-or-later), and these forks of it:
+    - VIctory-xmem (lobomfz)
+    - victory-8gb (CuteBooty)
+    - VIctory-Hydra (ToLIManl)
+    - ReVIctory (staticman256)
+    - DexNom's VIctory
+    - VIctory-RTX
+    - longroad
+  - Commits by cool_fox and Bruno Magalhães in VIctory.
+  - FoxHound.
+- **Vodka** by skuza, `git.gtahub.st/skuza/vodka` (GPL-3.0-or-later), another fork of the new base on the same game build: the crowd and traffic density hooks and their scaling (`darner_hle::population`); the draw distance that scales object detail distance, grass detail distance and small object cull size together (`darner_game::settings::draw_distance_value`); the heat haze left out on its own, the early composites' and scattering programs' patterns (`darner_shader::emit::postfx`); the RCAS sharpener after DLSS (`darner_gpu::sharpen`); the AVX2 in-place copy path and `rep movsq` bulk copy (`darner_gpu::safecopy`, `DARNER_SAFECOPY_AVX2`); the four-part split of large indirect dispatches that covers the final gather at native 4K (`darner_gpu::indirect::SPLIT`); the thick 3D texture layout where each depth slab holds the whole mip chain, as addrlib lays it out (`darner_formats::texture`), from its pull request 991 by oVolkra (`github.com/skuza-oss/vodka`), itself after LarpCity pull request 4123.
+- **The camera's turn limit** (`darner_game::hooks::Hooks::turn_limit`, fast-turn motion vectors): found by SASKOMANDO in SAS CNF LARP LAUNCHER 1.4.2 (GPL-3.0, its `sas` branch, `3c3ed03`); taken as the patch in LarpCity pull request 3362 by moistman7 (`github.com/larpcity/larp`, GPL-3.0-or-later).
+- **Xbox impulse triggers** (`darner_hle::impulse`): ImpulseTriggersVI by okone1995, `github.com/okone1995/ImpulseTriggersVI`, commit `5256d9d` (GPL-3.0): the vehicle feedback model and its defaults, the script functions it reads and the way their handlers are recognised; its call context layout is adapted there from gta6master (MIT, Copyright (c) 2026 gta6master contributors).
+- **The trainer** (`darner_hle::trainer`, F1 > Trainer): **worldsmith by worldsmithh** and the worldsmith contributors, WorldSmithTrainerVI, `git.gtahub.st/WorldSmith/WorldSmithTrainerVI` (GPL-3.0-or-later): its options, the script functions each one calls with their arguments, flags and values, and the script-function hashes it names (each matched against build 1.0.2.1 here). Its attribution notice, kept as its section 7(b) additional term asks:
+  > worldsmith (this menu, its features, its loader, its installer scripts, and the addresses, signatures and methods worked out for it) is by **worldsmithh and the worldsmith contributors** (<https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI>). Banner, logo and menu theme art by **Cavs**. Licence: GPL-3.0-or-later. Code and facts it takes from other projects keep their own credits and licences, named in the code and in the README.
+  >
+  > Additional term (GPL-3.0 section 7(b): preservation of author attributions): every copy, fork, port, translation, adaptation or other work that takes code, addresses, signatures, methods or texts from this source must keep this notice and must visibly credit **"worldsmith by worldsmithh"** (and **Cavs** where the art is used) in its documentation and in its about / credits text, including any in-game credits screen.
+
+  No art of it is used. The script-function hashes it lists come, by its own data file, from the VISE project's published natives list for build 1.0.2.1.
+- **Behavioural reference:** XCL by ivall and contributors, `github.com/ivall/xcl` (GPL-2.0-only). It was used as a reference for behaviour; no XCL code is included.
+- **Other forks of the base credited upstream:** larp-amd (iceboerg00, Bov3rs), VIda-LARP (Zelbrad), larp-amd-linux (StormicK, MrStuffnStuff).
+
+## Contributors credited by the new base
+
+- **Core reviewers, GPU, shaders, memory and stability:**
+  - vanya890, ZerefDragnee1l, Kal0s-design, weidana678-star, snakeed, erdtreefaithful, yyc160
+  - kadiratesdev, ambrosia-works, Lakanya, smacket-dev, prikhi, SteamEngineAmur, ExzoTikStyle
+  - unluckiestly, mikakod, az1111mb, HolyRoses, DriifterSelf, Logan1h, iws322112, rtho782, kirksw
+- **AMD RDNA debugging:** Dyll-Dot, Skilletz-ttv, Spo7ty.
+- **Linux, SteamOS and Proton:** cadae, r32601366.
+- **Controls, input, ultrawide, UI and localisation:**
+  - greedtv92, IndianStalker, Kassadd, 860776819, Logard0, Lynat1k
+  - Wraithstalker90, H-Bole, Magn-coder, SheppardX, Omnicrash, compl3xity1337
+- **AmericasLauncher runner entry:** u/xI_AM_AFRICAx.
+
+## Protocol references
+
+- **DualSense haptics over Bluetooth** (`gameinput/playstation.rs`, `bt_haptics_report`): the
+  output report layout follows SAxense by Sdore (https://apps.sdore.me/SAxense, MPL-2.0). No
+  code was copied; the report is written from its description.
+- **NVIDIA Reflex Frame Warp** (`darner_gpu::dlss::framewarp`): the runtime's NGX feature
+  number, its parameter names and the order of its two cameras follow reflex2-framewarp-reshade
+  by chasmlol (`github.com/chasmlol/reflex2-framewarp-reshade`, MIT, Copyright (c) 2026
+  chasmlol). No code was copied; Darner's pass is its own.
+
+Darner's own contributors are in the git history.
+
+## Third-party files not in this repository
+
+These are redistributable SDK files that a release package supplies; each stays under its own licence:
+- the D3D12 Agility SDK
+- NVIDIA DLSS and Streamline
+- AMD FidelityFX (FSR)
+- SDL3 (optional)
+
+NVIDIA's Frame Warp runtime (`nvngx_latewarp.dll`) is in no package: it is in no public NVIDIA
+SDK yet, so Darner neither ships nor downloads it. A player who wants Frame Warp supplies their
+own copy.
+
+The repository holds no game files, code or assets.
