@@ -84,25 +84,34 @@ pub fn rates() -> Option<Rates> {
     (tenths > 0).then(|| Rates::of(tenths, super::perf::generation().0))
 }
 
+const INK: Rgb = (15, 22, 31);
+const PEARL: Rgb = (240, 246, 250);
+const TEAL: Rgb = (85, 226, 199);
+
+// Keep the corners transparent using the canvas ground colour.
+fn card(w: u32, h: u32, radius: u32) -> Option<Canvas> {
+    let mut c = Canvas::new(w, h)?;
+    c.clear((0, 0, 0));
+    c.round_rect((0., 0., w as f32, h as f32), radius as f32, INK, INK, 1., None);
+    Some(c)
+}
+
 /// The frame-rate line's picture for an output `height` lines high: a small box as wide as its text.
 fn paint_pill(text: &str, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let pct = ui_scale(height.max(1));
     let lp = layout_scale(pct);
     let (room, h) = (s(340, lp), s(30, lp));
-    let face = Face::mono(text_px(14, pct), true);
-    let pad = s(10, lp);
+    let face = Face::ui(text_px(14, pct), true);
+    let pad = s(12, lp);
+    let inset = s(14, lp);
     let mut measure = Canvas::new(room, h)?;
-    let width = (measure.text_width(text, face).max(0) as u32 + 2 * pad).min(room);
-    let mut c = Canvas::new(width, h)?;
-    let bar = s(2, lp).max(2);
-    c.clear(theme::BG);
-    c.fill_rect(0, 0, width, h, theme::BORDER);
-    let line = border(pct);
-    c.fill_rect(line, line, width - line, h - line, theme::BG);
-    c.top_gradient_bar(width, bar, theme::PINK, theme::CYAN);
-    let text = c.fitted(text, face, (width - 2 * pad) as i32);
-    c.text(pad as i32, (bar + s(5, lp)) as i32, text, face, theme::CYAN, shadow(pct));
-    Some((c.width, c.height, c.rgba(theme::BG, 0xFF)))
+    let width = (measure.text_width(text, face).max(0) as u32 + 2 * pad + inset).min(room);
+    let mut c = card(width, h, h / 2)?;
+    let (x, y, r) = (pad as f32, h as f32 / 2., s(3, lp) as f32);
+    c.round_rect((x, y - r, x + 2. * r, y + r), r, TEAL, TEAL, 1., None);
+    let text = c.fitted(text, face, (width - 2 * pad - inset) as i32);
+    c.text((pad + inset) as i32, s(6, lp) as i32, text, face, PEARL, 0);
+    Some((width, h, c.rgba((0, 0, 0), 0)))
 }
 
 /// The pipelines' progress, in the middle of the top while pipelines are being made that the
@@ -224,21 +233,20 @@ fn paint_notice(lines: &[String], height: u32) -> Option<(u32, u32, Vec<[u8; 4]>
     Some((c.width, c.height, c.rgba(theme::BG, 0xFF)))
 }
 
-/// The lines [`advice`] may fill; the first start's two ([`FIRST_START`]) come under them.
+/// The lines [`advice`] may fill.
 const ADVICE_LINES: usize = 7;
 /// How long the advisor is shown on the first start of a build, whether it is asked for.
 const FIRST_START_FOR: Duration = Duration::from_secs(60);
 /// What it says then, below the advice.
-const FIRST_START: [&str; 2] = ["advisor.status.first_start_duration", "advisor.status.keep_open"];
 
 /// How an advisor's line is drawn: the headline, what limits, what helps, a note, the rest.
 fn advice_look(index: usize, line: &str) -> (Rgb, bool) {
     if index == 0 {
-        (theme::CYAN, true)
+        (PEARL, true)
     } else if line.starts_with(tr("advisor.label.limit")) || line.starts_with(tr("advisor.label.also")) {
-        (theme::CORAL, true)
+        (TEAL, true)
     } else if line.trim_start().starts_with(tr("advisor.label.try")) {
-        (theme::MINT, false)
+        ((186, 201, 216), false)
     } else if line.starts_with(tr("advisor.label.note")) {
         (theme::AMBER, false)
     } else {
@@ -250,18 +258,22 @@ fn paint_advisor(lines: &[String], height: u32) -> Option<(u32, u32, Vec<[u8; 4]
     let pct = ui_scale(height.max(1));
     let lp = layout_scale(pct);
     let (left, top, px, step) = advisor_measures(pct);
-    let (w, h) = (s(610, lp), top + (lines.len() as u32).max(1) * step + s(6, lp));
-    let mut c = Canvas::new(w, h)?;
-    c.clear(theme::BG);
-    c.stroke_border(border(pct), h, theme::BORDER);
-    c.top_gradient_bar(w, bar(pct), theme::PINK, theme::CYAN);
+    let mut measure = Canvas::new(1, 1)?;
+    let face_for = |i, line: &str| Face::ui(px + u32::from(i == 0) * s(2, lp), advice_look(i, line).1);
+    let widest = lines.iter().enumerate().map(|(i, line)| {
+        measure.text_width(line.trim(), face_for(i, line)).max(0) as u32
+    }).max().unwrap_or(0);
+    let w = (widest + 2 * left).clamp(s(192, lp), s(610, lp));
+    let step = step + s(3, lp);
+    let h = top + (lines.len() as u32).max(1) * step + s(7, lp);
+    let mut c = card(w, h, s(11, lp))?;
     for (i, line) in lines.iter().enumerate() {
-        let (color, bold) = advice_look(i, line);
-        let face = Face::mono(px, bold);
-        let line = c.fitted(line, face, (w - 2 * left) as i32);
-        c.text(left as i32, (top + i as u32 * step) as i32, line, face, color, shadow(pct));
+        let color = advice_look(i, line).0;
+        let face = face_for(i, line);
+        let line = c.fitted(line.trim(), face, (w - 2 * left) as i32);
+        c.text(left as i32, (top + i as u32 * step) as i32, line, face, color, 0);
     }
-    Some((c.width, c.height, c.rgba(theme::BG, 0xFF)))
+    Some((w, h, c.rgba((0, 0, 0), 0)))
 }
 
 /// What half a second of play said, for [`advice`].
@@ -331,7 +343,7 @@ fn advice(s: &Sample) -> Vec<String> {
     let gpu_line =
         |lead: &str| tr_format("advisor.status.gpu_busy", &[&tr(lead), &format_args!("{:.0}", s.gpu_ms), &format_args!("{:.0}", s.ms)]);
     if s.making > 0 {
-        add(tr_format("advisor.limit.compiling_shaders", &[&s.making]), "advisor.help.precompile_shaders");
+        add(tr_format("advisor.limit.compiling_shaders", &[&grouped(s.making)]), "advisor.help.precompile_shaders");
         if gpu {
             add(gpu_line("advisor.label.also"), gpu_help);
         }
@@ -618,7 +630,17 @@ pub(crate) fn frame() {
     let mut lines = advice(&sample);
     lines.truncate(ADVICE_LINES);
     if b.first && !advisor_on().load(Relaxed) {
-        lines.extend(FIRST_START.map(|line| tr(line).to_owned()));
+        // Keep the first cause and its tip. Memory warnings precede shaders.
+        // F2 opens the full diagnostics, including frame time and other causes.
+        if lines.len() >= 3 {
+            lines.remove(0);
+            if sample.commit_left.is_none_or(|left| left >= COMMIT_LEFT_LOW_GB)
+                && !(sample.shared_budget > 0.0 && sample.shared >= sample.shared_budget * SHARED_FULL)
+            {
+                lines.truncate(2);
+            }
+            lines[0].push_str("     ·     F2");
+        }
     }
     if lines != b.shown_lines || !b.advising {
         let shown = lines.clone();

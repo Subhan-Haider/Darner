@@ -98,8 +98,12 @@ vibration_crashes = 1
 vibration_landings = 1
 ```
 
-### Showing PC Key-Cap Button Prompts In-Game
-With `DARNER_PROMPTS=auto` (the default) and `DARNER_CONTROLS=auto`, prompts follow the last device you used: key caps after a key, a mouse click or a deliberate mouse movement; PlayStation symbols after a DualSense/DS4; Xbox prompts after another pad. Prompts already on screen (doors, vehicle and quick-time prompts) switch as soon as you change device. A controller picked in F1 > Controls always shows its own prompts, whatever is connected: Mouse and keyboard (`mnk`) key caps, Gamepad (`pad`) Xbox prompts, DualSense (`dualsense`) PlayStation symbols. To force key caps always, set in `Darner\bin\launch.ps1`:
+### Switching between controller and keyboard prompts
+In **F1 > Controls**, set **Input mode** and **Button prompts** to **Auto**. Press a button on an Xbox controller for Xbox icons or on a DualShock 4 or DualSense for PlayStation symbols. You can switch controllers after startup. Prompts already on screen follow the change.
+
+While you use a controller and for 300 ms afterward, keyboard and mouse input cannot take over the prompts. Windows gamepad keys never count as typing. After the controller is idle, a keyboard key, mouse click, wheel scroll or deliberate mouse movement can bring back key caps.
+
+A fixed input mode picks the corresponding icons unless you override **Button prompts**. To always show keyboard icons, set this variable in `Darner\bin\launch.ps1`.
 ```powershell
 $env:DARNER_PROMPTS = 'keys'
 ```
@@ -155,7 +159,7 @@ Without extra files, `darner.exe` reads pads through **XInput**, which only sees
 4. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
 
 Notes:
-- **Button prompts follow the last device used** with `DARNER_CONTROLS=auto`. A pad read through SDL cannot say it is a PlayStation pad, so it gets Xbox prompts unless a PlayStation pad was seen over HID at start; force the style you want in `launch.ps1`: `$env:DARNER_PROMPTS = 'playstation'`. With `DARNER_CONTROLS=mnk`, `pad` or `dualsense`, prompts stay those of the chosen device (key caps, Xbox, PlayStation).
+- **A PS4 controller shows Xbox buttons.** Darner recognizes PlayStation pads via native HID or SDL. A remapper can present the pad as an Xbox controller through XInput. To keep PlayStation symbols, choose **F1 > Controls > Button prompts > PlayStation** and restart Darner.
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
 - **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
 

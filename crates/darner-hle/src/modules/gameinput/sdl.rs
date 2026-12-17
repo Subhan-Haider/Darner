@@ -267,6 +267,7 @@ unsafe fn text(s: *const c_char) -> String {
 #[derive(Clone, Copy)]
 struct Snapshot {
     state: PadState,
+    sony: bool,
     /// What is down, in [`Packets`]' layout.
     down: u32,
     /// The changes of the slot's state the thread has seen.
@@ -293,7 +294,9 @@ impl Source for Sdl {
             self.packets.gone(slot);
             return None;
         };
-        self.packets.read(slot, pad.changes, pad.down, &pad.state);
+        if self.packets.read(slot, pad.changes, pad.down, &pad.state) {
+            super::note_input(super::LastInput::controller(pad.sony));
+        }
         Some(pad.state)
     }
 
@@ -564,6 +567,7 @@ impl Thread<'_> {
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
                 state: raw.state(),
+                sony,
                 down: raw.down(),
                 changes: self.changes[slot],
             });
@@ -583,6 +587,7 @@ impl Thread<'_> {
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
                 changed[slot] = Some(Snapshot {
                     state: raw.state(),
+                    sony: pad.sony,
                     down: raw.down(),
                     changes: self.changes[slot],
                 });

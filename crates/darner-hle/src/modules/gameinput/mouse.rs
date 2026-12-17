@@ -3176,6 +3176,7 @@ pub fn handle_window_message(
                 | wm::WM_XBUTTONDOWN
                 | wm::WM_MOUSEWHEEL
         )
+        && super::maps_keys()
     {
         super::note_input(super::LastInput::KeyboardMouse);
     }
@@ -3429,7 +3430,7 @@ pub fn handle_window_message(
                 if dx != 0 || dy != 0 {
                     crate::vehicle::note_mouse_motion();
                 }
-                if deliberate_motion(dx, dy) {
+                if deliberate_motion(dx, dy) && super::maps_keys() {
                     super::note_input(super::LastInput::KeyboardMouse);
                 }
                 // The direct camera's share (DARNER_MOUSE_CAMERA=direct; nothing otherwise).

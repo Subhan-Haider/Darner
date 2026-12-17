@@ -188,13 +188,22 @@ pub fn run(
         let asked = prompts_asked(std::env::var_os("DARNER_PROMPTS").as_deref());
         let at_start = match asked {
             PromptsAsked::Auto => auto_prompt_style(),
+            PromptsAsked::Pads => {
+                darner_hle::modules::gameinput::playstation_pad_present().then_some(Style::PlayStation)
+            }
             PromptsAsked::Xbox => None,
             PromptsAsked::Forced(style) => Some(style),
         };
         let live = asked == PromptsAsked::Auto
             && darner_hle::modules::gameinput::mouse::controls_mode()
                 == darner_hle::modules::gameinput::mouse::ControlsMode::Auto;
-        let plan: Option<(Vec<Style>, darner_game::prompts::hook::Pick, &str)> = if live {
+        let plan: Option<(Vec<Style>, darner_game::prompts::hook::Pick, &str)> = if asked == PromptsAsked::Pads {
+            Some((
+                vec![Style::PlayStation],
+                Box::new(move || follow_last_input(darner_hle::modules::gameinput::last_controller(), at_start)),
+                "Following Xbox and PlayStation controllers only",
+            ))
+        } else if live {
             Some((
                 vec![Style::KeyCaps, Style::PlayStation],
                 Box::new(move || {
@@ -911,6 +920,8 @@ mod loader_lock_tests {
 /// What `DARNER_PROMPTS` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PromptsAsked {
+    /// Follow controller changes without ever showing key caps.
+    Pads,
     /// `auto`, and unset, empty or unknown: chosen at start.
     Auto,
     /// `xbox`: the title's own prompts.
@@ -932,9 +943,11 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "keyboard",
         "kb",
         "xbox",
+        "pads",
     ];
     match darner_core::switch::word_in("DARNER_PROMPTS", value, &words) {
         Some("xbox") => PromptsAsked::Xbox,
+        Some("pads") => PromptsAsked::Pads,
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,
@@ -971,10 +984,8 @@ fn auto_prompt_style() -> Option<darner_game::prompts::Style> {
 
 /// What `DARNER_PROMPTS=auto` shows under `DARNER_CONTROLS=auto` for the last
 /// device used: key caps for the keyboard and mouse, PlayStation symbols for
-/// a native DualSense/DS4, and for another pad (XInput or SDL, which do not
-/// say what it is) PlayStation symbols when a PlayStation pad was there at
-/// start, else the stock Xbox prompts (`None`). `at_start` until anything is
-/// used.
+/// a DualSense/DS4, and stock Xbox prompts for an XInput or other pad.
+/// The startup device only matters until the first input.
 fn follow_last_input(
     last: Option<darner_hle::modules::gameinput::LastInput>,
     at_start: Option<darner_game::prompts::Style>,
@@ -985,7 +996,7 @@ fn follow_last_input(
         None => at_start,
         Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
         Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
-        Some(LastInput::Pad) => (at_start == Some(Style::PlayStation)).then_some(Style::PlayStation),
+        Some(LastInput::Pad) => None,
     }
 }
 
@@ -1027,6 +1038,7 @@ mod prompt_style_tests {
         let asked = |v: &str| prompts_asked(Some(OsStr::new(v)));
         assert_eq!(prompts_asked(None), PromptsAsked::Auto, "unset");
         assert_eq!(asked("auto"), PromptsAsked::Auto);
+        assert_eq!(asked("pads"), PromptsAsked::Pads);
         assert_eq!(asked("xbox"), PromptsAsked::Xbox);
         for v in ["playstation", "ps", "dualsense", " PS "] {
             assert_eq!(asked(v), PromptsAsked::Forced(Style::PlayStation), "{v:?}");
@@ -1079,10 +1091,8 @@ mod prompt_style_tests {
         // Started on key caps with no pad, then picked up an Xbox pad.
         assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::KeyCaps)), None);
         assert_eq!(follow_last_input(Some(LastInput::Pad), None), None);
-        assert_eq!(
-            follow_last_input(Some(LastInput::Pad), Some(Style::PlayStation)),
-            Some(Style::PlayStation)
-        );
+        // The Xbox pad can take over even when a DS4 was present at startup.
+        assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::PlayStation)), None);
     }
 
     #[test]

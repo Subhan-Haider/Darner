@@ -388,9 +388,9 @@ impl PadState {
 pub enum LastInput {
     /// A key, a mouse button or a mouse movement.
     KeyboardMouse,
-    /// A host pad read through XInput or SDL, which do not say what it is.
+    /// An XInput pad or another non-PlayStation controller.
     Pad,
-    /// A DualSense or DualShock 4 read over native HID.
+    /// A DualSense or DualShock 4 read over native HID or SDL.
     PlayStationPad,
 }
 
@@ -398,6 +398,10 @@ pub enum LastInput {
 static LAST_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 impl LastInput {
+    fn controller(sony: bool) -> Self {
+        if sony { Self::PlayStationPad } else { Self::Pad }
+    }
+
     const fn code(self) -> u8 {
         match self {
             Self::KeyboardMouse => 1,
@@ -416,7 +420,32 @@ impl LastInput {
     }
 }
 
+static LAST_CONTROLLER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn remember_controller(last: &std::sync::atomic::AtomicU8, input: LastInput) {
+    if input != LastInput::KeyboardMouse {
+        last.store(input.code(), Ordering::Relaxed);
+    }
+}
+
+/// Controller-only prompts survive intervening keyboard and mouse events.
+pub fn last_controller() -> Option<LastInput> {
+    LastInput::from_code(LAST_CONTROLLER.load(Ordering::Relaxed))
+}
+
+#[test]
+fn controller_icons_survive_keys_between_pad_switches() {
+    use LastInput::{KeyboardMouse, Pad, PlayStationPad};
+    let last = std::sync::atomic::AtomicU8::new(0);
+    for pad in [Pad, PlayStationPad, Pad] {
+        remember_controller(&last, pad);
+        remember_controller(&last, KeyboardMouse);
+        assert_eq!(LastInput::from_code(last.load(Ordering::Relaxed)), Some(pad));
+    }
+}
+
 fn note_input(input: LastInput) {
+    remember_controller(&LAST_CONTROLLER, input);
     LAST_INPUT.store(input.code(), Ordering::Relaxed);
 }
 
@@ -513,7 +542,8 @@ struct Packets {
 impl Packets {
     /// A read of `slot`: its packet number (a count of the host state's
     /// changes), what is down (in [`Packets::down`]'s layout), its state.
-    fn read(&mut self, slot: usize, packet: u32, down: u32, pad: &PadState) {
+    /// Returns whether this pad is active so its source can select the icons.
+    fn read(&mut self, slot: usize, packet: u32, down: u32, pad: &PadState) -> bool {
         let steps = self.packet[slot].map_or(0, |before| packet.wrapping_sub(before));
         if self.packet[slot] != Some(packet) {
             self.packet[slot] = Some(packet);
@@ -534,13 +564,12 @@ impl Packets {
             self.down[slot] = down;
         }
         ACTIVITY.observe(slot, pad, now());
-        if pad.pressed() {
-            note_input(LastInput::Pad);
-        }
-        if !HOST_PAD_USED.load(Ordering::Relaxed) && pad.pressed() {
+        let active = pad.pressed();
+        if active && !HOST_PAD_USED.load(Ordering::Relaxed) {
             HOST_PAD_USED.store(true, Ordering::Relaxed);
             tracing::debug!(slot, "input: first activity on a host pad");
         }
+        active
     }
 
     /// `slot` was found empty: the next pad there starts a count of its own.
@@ -560,6 +589,35 @@ struct KeyState {
 }
 
 const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28);
+
+/// Follow the same hand-off as keyboard controls. Windows also exposes
+/// controller buttons in the virtual-key range polled by host::keys.
+fn keyboard_prompt(mapped: bool, keys: &[KeyState]) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_GAMEPAD_A, VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT,
+    };
+    mapped && keys.iter().any(|key| {
+        !(VK_GAMEPAD_A..=VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT).contains(&u16::from(key.virtual_key))
+    })
+}
+
+#[test]
+fn prompts_ignore_controller_keys_and_respect_the_pad_handoff() {
+    let activity = PadActivity::new();
+    let mapped = |time| activity.maps_keys(mouse::ControlsMode::Auto, true, time);
+    let key = |virtual_key| KeyState { virtual_key, ..Default::default() };
+    let pads = [key(0xc3), key(0xda)];
+    let mixed = [key(0xc3), key(b'W')];
+    let held = PadState { buttons: A, ..Default::default() };
+    assert!(!keyboard_prompt(mapped(0), &pads));
+    activity.observe(0, &held, 100);
+    assert!(!keyboard_prompt(mapped(101), &mixed));
+    activity.observe(0, &held, 290_000);
+    assert!(!keyboard_prompt(mapped(300_101), &mixed));
+    assert!(keyboard_prompt(mapped(590_000), &mixed));
+    assert!(!keyboard_prompt(mapped(590_001), &pads));
+    assert!(!keyboard_prompt(false, &mixed));
+}
 
 /// The host's input.
 trait Source: Send {
@@ -1292,11 +1350,11 @@ impl State {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
         }
-        if !keys.is_empty() {
-            note_input(LastInput::KeyboardMouse);
-        }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();
+        if keyboard_prompt(mapped, &keys) {
+            note_input(LastInput::KeyboardMouse);
+        }
         if std::mem::replace(&mut self.mapped, mapped) != mapped {
             // Relative mouse packets received during the other device's turn
             // must not all become one turn of the camera on hand-off.
@@ -2107,7 +2165,9 @@ mod host {
                         | (u32::from(state.Gamepad.bLeftTrigger >= TRIGGER_DOWN) << 16)
                         | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
                     let pad = convert(&state.Gamepad);
-                    self.packets.read(slot, state.dwPacketNumber, down, &pad);
+                    if self.packets.read(slot, state.dwPacketNumber, down, &pad) {
+                        note_input(LastInput::Pad);
+                    }
                     return Some(pad);
                 }
                 CONNECTED[slot].store(false, Ordering::Relaxed);
@@ -2121,7 +2181,9 @@ mod host {
                 ps_slot(slot, ps_id);
                 ACTIVITY.observe(slot, &ps_pad, now());
                 if ps_pad.pressed() {
-                    note_input(LastInput::PlayStationPad);
+                    // Generic HID and Stadia pads share this list with Sony.
+                    let sony = ps_id & (generic::ID | generic::STADIA_ID) == 0;
+                    note_input(LastInput::controller(sony));
                 }
                 return Some(ps_pad);
             }
