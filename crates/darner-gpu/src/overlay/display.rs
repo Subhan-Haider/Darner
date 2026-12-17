@@ -106,7 +106,7 @@ fn paint_pill(text: &str, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let inset = s(14, lp);
     let mut measure = Canvas::new(room, h)?;
     let width = (measure.text_width(text, face).max(0) as u32 + 2 * pad + inset).min(room);
-    let mut c = card(width, h, h / 2)?;
+    let mut c = card(width, h, s(9, lp))?;
     let (x, y, r) = (pad as f32, h as f32 / 2., s(3, lp) as f32);
     c.round_rect((x, y - r, x + 2. * r, y + r), r, TEAL, TEAL, 1., None);
     let text = c.fitted(text, face, (width - 2 * pad - inset) as i32);
@@ -157,37 +157,34 @@ fn grouped(n: u64) -> String {
     out
 }
 
-/// The progress box: the heading and the count on one line, the meter under them.
+/// The progress box: the heading and percentage on one line, the meter under them.
 fn paint_progress(made: u64, of: u64, loading: bool, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let pct = ui_scale(height.max(1));
     let lp = layout_scale(pct);
-    let (w, pad) = (s(340, lp), s(12, lp));
-    let (top, line) = (bar(pct) + s(7, lp), s(18, lp));
-    let meter_h = s(6, lp).max(3);
+    let (w, pad) = (s(264, lp), s(12, lp));
+    let (top, line) = (s(8, lp), s(18, lp));
+    let meter_h = s(3, lp).max(2);
     let h = top + line + s(4, lp) + meter_h + s(10, lp);
-    let mut c = Canvas::new(w, h)?;
-    c.clear(theme::BG);
-    c.stroke_border(border(pct), h, theme::BORDER);
-    c.top_gradient_bar(w, bar(pct), theme::PINK, theme::CYAN);
-    let heading = tr(if loading { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" }).to_uppercase();
+    let mut c = card(w, h, s(9, lp))?;
+    let heading = tr(if loading { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" });
     let share = if of == 0 { 1.0 } else { (made as f64 / of as f64).clamp(0.0, 1.0) };
-    let count = format!("{} / {}  {:.0}%", grouped(made), grouped(of), share * 100.0);
-    let small = Face::mono(text_px(12, pct), false);
+    let count = format!("{:.0}%", share * 100.0);
+    let small = Face::ui(text_px(13, pct), true);
     let count_w = c.text_width(&count, small).max(0) as u32;
-    let bold = Face::mono(text_px(12, pct), true);
+    let bold = Face::ui(text_px(13, pct), true);
     let room = w.saturating_sub(2 * pad + count_w + s(10, lp)) as i32;
     let heading = c.fitted(&heading, bold, room).to_owned();
-    c.text(pad as i32, top as i32, &heading, bold, theme::CYAN, shadow(pct));
-    c.text_right((w - pad) as i32, top as i32, &count, small, theme::TEXT, shadow(pct));
+    c.text(pad as i32, top as i32, &heading, bold, PEARL, 0);
+    c.text_right((w - pad) as i32, top as i32, &count, small, TEAL, 0);
     let y0 = (top + line + s(4, lp)) as f32;
     let (x0, x1) = (pad as f32, (w - pad) as f32);
     let r = meter_h as f32 / 2.0;
-    c.round_rect((x0, y0, x1, y0 + meter_h as f32), r, theme::GRAPH_BG, theme::GRAPH_BG, 1.0, None);
+    c.round_rect((x0, y0, x1, y0 + meter_h as f32), r, (55, 68, 80), (55, 68, 80), 1.0, None);
     let fill = x0 + (x1 - x0) * share as f32;
     if fill - x0 >= meter_h as f32 {
-        c.round_rect((x0, y0, fill, y0 + meter_h as f32), r, theme::PINK, theme::CYAN, 1.0, None);
+        c.round_rect((x0, y0, fill, y0 + meter_h as f32), r, TEAL, TEAL, 1.0, None);
     }
-    Some((c.width, c.height, c.rgba(theme::BG, 0xFF)))
+    Some((c.width, c.height, c.rgba((0, 0, 0), 0)))
 }
 
 /// The coloured bar along the top of the notice and the advisor.
@@ -735,6 +732,7 @@ mod tests {
             assert_eq!(px.len(), (w * h) as usize);
             for (made, of) in [(0, 0), (0, 82_398), (41_000, 82_398), (82_398, 82_398)] {
                 let (w, h, px) = paint_progress(made, of, false, height).expect("the progress");
+                assert_eq!(px[0][3], 0, "progress card corners must be transparent");
                 assert_eq!(px.len(), (w * h) as usize);
             }
         }

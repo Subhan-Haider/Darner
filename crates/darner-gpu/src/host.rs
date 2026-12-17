@@ -18992,6 +18992,10 @@ pub fn set_borderless(on: bool) -> bool {
 }
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    if matches!(message, WM_MOVE | WM_SIZE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_APP_REFIT) {
+        refit_borderless(HWND(hwnd), message);
+        return message == WM_APP_REFIT;
+    }
     if message == WM_APP_BORDERLESS {
         if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             switch_borderless(HWND(hwnd));
@@ -19071,6 +19075,8 @@ struct Windowed {
     ex_style: isize,
     placement: WINDOWPLACEMENT,
     topmost: bool,
+    height_adjustment: i32,
+    refit_pending: bool,
 }
 
 // SAFETY: a window's handle as a number and plain values.
@@ -19100,6 +19106,63 @@ impl Borderless {
     /// fixed in size, which window managers float.
     fn stays_short(self) -> bool {
         !self.exact && !self.wine && self.composed
+    }
+}
+
+// Recheck after Windows finishes moving the window or applying a DPI change.
+// Keep the original windowed placement intact for Alt+Enter.
+const WM_APP_REFIT: u32 = 0x8000 + 0x4E;
+
+fn monitor_fit(current: RECT, mut target: RECT, adjustment: i32) -> Option<RECT> {
+    target.bottom += adjustment;
+    (target.right > target.left && target.bottom > target.top && target != current).then_some(target)
+}
+
+#[test]
+fn borderless_follows_monitor_changes() {
+    let primary = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+    let second = RECT { left: -2560, top: -360, right: 0, bottom: 1080 };
+    let moved = monitor_fit(primary, second, 0).unwrap();
+    assert_eq!(moved, second);
+    assert_eq!(monitor_fit(moved, second, 0), None);
+    let resized = RECT { left: -1920, ..second };
+    assert_eq!(monitor_fit(moved, resized, -1).unwrap().bottom, 1079);
+    assert_eq!(monitor_fit(moved, primary, 1).unwrap().bottom, 1081);
+    assert_eq!(monitor_fit(moved, RECT::default(), 0), None);
+}
+
+fn refit_borderless(hwnd: HWND, message: u32) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    let adjustment = {
+        let mut state = WINDOWED.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = state.as_mut().filter(|w| w.hwnd == hwnd.0 as usize) else { return };
+        if message != WM_APP_REFIT {
+            // SAFETY: posting to this window does not dispatch synchronously.
+            if !w.refit_pending {
+                w.refit_pending = unsafe { PostMessageW(Some(hwnd), WM_APP_REFIT, WPARAM(0), LPARAM(0)) }.is_ok();
+            }
+            return;
+        }
+        if !w.refit_pending {
+            return;
+        }
+        w.height_adjustment
+    };
+    // SAFETY: on the owning thread, with no lock held during reentrant window messages.
+    unsafe {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut current = RECT::default();
+        if !IsIconic(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut current).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+            && let Some(r) = monitor_fit(current, info.rcMonitor, adjustment)
+        {
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        }
+    }
+    if let Some(w) = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|w| w.hwnd == hwnd.0 as usize) {
+        w.refit_pending = false;
     }
 }
 
@@ -19181,6 +19244,8 @@ fn switch_borderless(hwnd: HWND) {
             ex_style,
             placement,
             topmost: short,
+            height_adjustment: borderless_h - (m.bottom - m.top),
+            refit_pending: false,
         });
         tracing::debug!(
             left = m.left,
@@ -19210,7 +19275,7 @@ mod alt_enter_tests {
     }
 
     fn a_window_before() -> Windowed {
-        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
+        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false, height_adjustment: 0, refit_pending: false }
     }
 
     /// The callback gets the mode the window ended in: borderless after a

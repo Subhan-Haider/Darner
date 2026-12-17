@@ -92,7 +92,8 @@ pub(crate) fn text(n: f32) -> String {
 }
 
 /// The `controls.ini` key of a switch.
-pub(crate) fn key_of(source: Source) -> &'static str {
+#[cfg(test)]
+fn key_of(source: Source) -> &'static str {
     SOURCES.iter().find(|(s, _)| *s == source).map_or("", |(_, k)| k)
 }
 
@@ -117,13 +118,15 @@ pub(crate) fn on(source: Source) -> bool {
 }
 
 /// Sets one strength now (`key` is [`STRENGTH_KEY`] or [`TRIGGER_KEY`]).
-pub(crate) fn set_strength(key: &str, percent: f32) {
+#[cfg(test)]
+fn set_strength(key: &str, percent: f32) {
     let at = if key == TRIGGER_KEY { &TRIGGER } else { &STRENGTH };
     at.store(percent.clamp(0.0, FULL).to_bits(), Ordering::Relaxed);
 }
 
 /// Sets one switch now.
-pub(crate) fn set_on(source: Source, on: bool) {
+#[cfg(test)]
+fn set_on(source: Source, on: bool) {
     let bit = 1 << source as u8;
     if on {
         ON.fetch_or(bit, Ordering::Relaxed);

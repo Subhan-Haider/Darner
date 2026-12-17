@@ -41,6 +41,7 @@ mod stats;
 // Stadia controller, where XInput reads the pads (`host`).
 mod generic;
 mod stadia;
+mod wheel;
 // Darner's MAP KEY SPEED (F1 > Controls, `DARNER_KEY_STICK_MENU`).
 mod keymenu;
 pub(crate) mod strength;
@@ -1281,7 +1282,8 @@ impl Hub {
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys, hot) || darner_gpu::pipeline::holding_input();
         // `DARNER_PAUSE_IDLE_SECS`: the player's input wakes the idle power saver.
-        if !keys.is_empty() || pads.iter().flatten().any(PadState::pressed) {
+        let wheel = wheel::poll(blocked);
+        if wheel.is_some() || !keys.is_empty() || pads.iter().flatten().any(PadState::pressed) {
             darner_gpu::pauseidle::note_input();
         }
         // `DARNER_SKIP_START`: A pressed for the player at the start screen.
@@ -1296,7 +1298,7 @@ impl Hub {
                 pad.buttons |= A;
             }
         }
-        let events = self.state().poll(&self.devices, pads, keys, blocked);
+        let events = self.state().poll(&self.devices, pads, keys, blocked, wheel);
         stats::polled();
         self.deliver(events);
     }
@@ -1343,6 +1345,7 @@ impl State {
         mut pads: [Option<PadState>; PADS],
         mut keys: Vec<KeyState>,
         blocked: bool,
+        mut wheel: Option<PadState>,
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
@@ -1371,7 +1374,10 @@ impl State {
             // stand-in is gone, so a title waiting on "its" pad (at its
             // start screen) never heard the keyboard.
             let keys = self.taps[slot].poll(typed, capture && pad.is_some(), now);
-            let pad = pad.map(|p| with_keys(p, &keys));
+            let pad = pad.map(|p| {
+                let p = with_keys(p, &keys);
+                wheel.take().map_or(p, |axes| with_keys(p, &axes))
+            });
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);

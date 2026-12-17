@@ -6,6 +6,12 @@
 
 Turn on **Mouse & keyboard** in **F1 → Controls** or use a KBM launcher. Fresh configurations start with the **Darner** layout. Existing `controls.ini` files keep their layout.
 
+### Racing wheels on Windows
+
+Darner checks for the first wheel listed by Windows Gaming Input once per second. On builds with driver-seat detection, steering moves the primary pad’s left stick horizontally, the accelerator drives RT, and the brake drives LT. Center the wheel and release both pedals to use the regular controls again. A 2% dead zone filters small movements. The wheel mapping pauses while the settings menu or pipeline preparation blocks input.
+
+This mapping does not add force feedback, shifting, clutch support, or support for devices exposed only as generic joysticks.
+
 ### Capturing & Releasing the Mouse
 - In `auto`, an active physical controller takes priority. Keyboard/mouse mapping returns after the last active pad has been idle for 300 ms, or immediately when it disconnects. `mnk` keeps the configured bindings available regardless of past controller input.
 - While captured, a sampled short button/trigger press remains available to the next current pad reading for up to 100 ms. This does not change key bindings, extend mouse movement or generate repeated presses.

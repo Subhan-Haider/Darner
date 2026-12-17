@@ -9,6 +9,16 @@ Darner runs an Xbox Series title natively on Windows from files you supply: the 
 - Repository: https://git.gtahub.st/TrustNo1/Darner
 - Help and bug reports: the Darner Fluxer server and the repository's issues (attach `darner zip-logs`).
 
+## Local interface changes
+
+These changes belong to this working copy. Their status may differ from the upstream release.
+
+| Area | Design | Verification |
+|---|---|---|
+| Controller prompts | The controller-only option remembers the last Xbox or PlayStation controller used. Keyboard and mouse events leave its button icons in place. | Compiled locally. Switching between physical controllers remains unverified. |
+| Performance overlay | A compact FPS counter and a rounded status panel show shader progress. The expanded view retains frame timing and diagnostic details. | Compiled locally. Visual review is pending. |
+| Shader preparation window | A white background, navy text, teal progress bar and rounded buttons replace the dark green palette. The title bar and heading use the [dragonfly logo](apps/darner/darner.ico). | Source and icon updated. The latest local build stopped before producing a new executable. |
+
 ## Documentation
 
 | Guide | What it covers |

@@ -13,8 +13,6 @@
 //!   and reads the colour only where it is still in the layout the mask's draw read it in
 //!   (`colour_readable`).
 
-use std::sync::atomic::AtomicU64;
-
 use darner_shader::{ResourceType, RootType};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -97,10 +95,6 @@ fn clear_asked(value: Option<&str>) -> bool {
 fn rays_image<T>(usual: Option<T>, mut others: impl Iterator<Item = (T, bool)>) -> Option<T> {
     usual.or_else(|| others.find(|(_, fits)| *fits).map(|(view, _)| view))
 }
-
-/// Mirror lights recorded and held back because a texture was in another layout.
-static MIRROR_HELD: AtomicU64 = AtomicU64::new(0);
-
 
 /// Whether a pass of ours may use title texture `resource` in `list` now in a way the
 /// layouts `ok` hold: the list's record of its layout says so, or it has no record of it

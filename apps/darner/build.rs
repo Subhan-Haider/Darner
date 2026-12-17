@@ -95,8 +95,6 @@ fn main() {
             });
             let path = path.to_str().expect("runtime path must be UTF-8");
             models.push_str(&format!("(\"nvngx_dlssnr.dll\", include_bytes!({path:?})),"));
-        } else {
-            println!("cargo:warning=DLSS 5 compatibility model missing at {}", input.display());
         }
     }
     // NVIDIA's Frame Warp runtime, only where a build names the file (private test builds:

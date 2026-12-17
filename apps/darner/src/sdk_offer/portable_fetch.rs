@@ -207,7 +207,8 @@ pub(super) fn install_with(
 }
 
 pub(super) fn fetch(kind: Kind, to: &Path) -> Result<PathBuf> {
-    // The TLS crypto is ring (`Cargo.toml`); already installed by an earlier call is fine.
+    // Keep the ring backend required by Cargo.toml until a compatible replacement is available.
+    #[expect(deprecated, reason = "ring lacks post-quantum support, aws-lc embeds build paths")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
