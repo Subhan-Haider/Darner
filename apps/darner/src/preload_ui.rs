@@ -419,7 +419,7 @@ mod window {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
-        DrawTextW, EndPaint, FillRect, FrameRect, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
+        CreateRoundRectRgn, DrawTextW, EndPaint, FillRect, FillRgn, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
@@ -428,7 +428,7 @@ mod window {
         GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MSG, PostQuitMessage, RegisterClassExW,
         SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
         WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX,
-        WS_SYSMENU,
+        WS_SYSMENU, DrawIconEx, DI_NORMAL, LoadImageW, IMAGE_ICON, LR_SHARED, SM_CXSMICON, SM_CYSMICON,
     };
 
     /// The client area at 96 dots an inch.
@@ -468,15 +468,13 @@ mod window {
     const fn rgb(r: u32, g: u32, b: u32) -> u32 {
         r | g << 8 | b << 16
     }
-    const BACK: u32 = rgb(13, 20, 15);
-    const TRACK: u32 = rgb(30, 42, 34);
-    const GREEN: u32 = rgb(84, 210, 58);
-    const GREEN_HOT: u32 = rgb(120, 232, 92);
-    const WHITE: u32 = rgb(240, 246, 241);
-    const SOFT: u32 = rgb(160, 182, 167);
-    const DIM: u32 = rgb(122, 142, 128);
-    const EDGE: u32 = rgb(70, 92, 76);
-    const INK: u32 = rgb(8, 22, 10);
+    const BACK: u32 = rgb(255, 255, 255);
+    const TRACK: u32 = rgb(228, 236, 244);
+    const ACCENT: u32 = rgb(0, 121, 121);
+    const NAVY: u32 = rgb(15, 29, 63);
+    const SOFT: u32 = rgb(57, 76, 101);
+    const DIM: u32 = rgb(85, 103, 124);
+    const SURFACE: u32 = rgb(244, 248, 252);
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -523,17 +521,14 @@ mod window {
     unsafe fn small(dc: HDC, at: [i32; 4], label: &str, on: bool, hot: bool) {
         unsafe {
             let r = rect(at);
-            if on {
-                fill(dc, &r, if hot { GREEN_HOT } else { GREEN });
-            } else {
-                if hot {
-                    fill(dc, &r, TRACK);
-                }
-                let edge = CreateSolidBrush(EDGE);
-                FrameRect(dc, &r, edge);
-                DeleteObject(edge);
-            }
-            text(dc, label, at, 14, if on { 600 } else { 400 }, if on { INK } else { SOFT }, DT_CENTER | DT_VCENTER);
+            let bg = match (on, hot) {
+                (true, true) => ACCENT,
+                (true, false) => NAVY,
+                (false, true) => TRACK,
+                (false, false) => SURFACE,
+            };
+            rounded(dc, &r, bg, 8);
+            text(dc, label, at, 14, 600, if on { BACK } else { NAVY }, DT_CENTER | DT_VCENTER);
         }
     }
 
@@ -574,6 +569,24 @@ mod window {
     }
 
     /// # Safety
+    /// The device context must be valid for the duration of the fill.
+    unsafe fn rounded(dc: HDC, r: &RECT, colour: u32, radius: i32) {
+        let d = scaled(radius * 2).min(r.right - r.left).min(r.bottom - r.top);
+        if d <= 0 { return; }
+        unsafe {
+            let region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
+            if region.is_null() {
+                fill(dc, r, colour);
+                return;
+            }
+            let brush = CreateSolidBrush(colour);
+            FillRgn(dc, region, brush);
+            DeleteObject(brush);
+            DeleteObject(region);
+        }
+    }
+
+    /// # Safety
     /// `dc` is a device context the size of the client area.
     unsafe fn paint(dc: HDC, client: &RECT) {
         let p = progress();
@@ -586,23 +599,30 @@ mod window {
         let hover = HOVER.load(Ordering::Relaxed);
         unsafe {
             fill(dc, client, BACK);
-            // A green line along the top, the project's colour.
-            fill(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(3) }, GREEN);
             SetBkMode(dc, 1);
             let right = SIZE.0 - MARGIN;
-            text(dc, super::tr("preload.title"), [MARGIN, 20, right, 52], 24, 600, WHITE, DT_LEFT);
-            text(dc, crate::header::build_name(), [MARGIN, 30, right, 50], 13, 400, DIM, DT_RIGHT);
-            text(dc, &step, [MARGIN, 58, right, 80], 15, 400, SOFT, DT_LEFT | DT_END_ELLIPSIS);
-            let bar = rect([MARGIN, 92, right, 104]);
-            fill(dc, &bar, TRACK);
+            let size = scaled(56);
+            let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), std::ptr::without_provenance(1),
+                IMAGE_ICON, size, size, LR_SHARED);
+            if !icon.is_null() {
+                DrawIconEx(dc, scaled(MARGIN), scaled(8), icon, size, size, 0, std::ptr::null_mut(), DI_NORMAL);
+            }
+            text(dc, super::tr("preload.title"), [MARGIN + 70, 18, right - 136, 54], 23, 600, NAVY, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            text(dc, crate::header::build_name(), [right - 132, 20, right, 52], 12, 400, DIM, DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS);
+            text(dc, &step, [MARGIN, 64, right, 86], 15, 400, SOFT, DT_LEFT | DT_END_ELLIPSIS);
+            let bar = rect([MARGIN, 93, right, 101]);
+            rounded(dc, &bar, TRACK, 4);
             if p.total > 0 {
                 let width = i64::from(bar.right - bar.left) * p.done.min(p.total) as i64 / p.total as i64;
-                fill(dc, &RECT { right: bar.left + width as i32, ..bar }, GREEN);
+                rounded(dc, &RECT { right: bar.left + width as i32, ..bar }, ACCENT, 4);
             }
-            text(dc, &count, [MARGIN, 114, right, 136], 15, 400, WHITE, DT_LEFT);
-            text(dc, &activity, [MARGIN, 138, right, 158], 13, 400, SOFT, DT_LEFT);
-            text(dc, super::tr("preload.description"), [MARGIN, 172, right, 192], 13, 400, DIM, DT_LEFT);
-            text(dc, super::tr("preload.play_now_description"), [MARGIN, 192, right, 212], 13, 400, DIM, DT_LEFT);
+            text(dc, &count, [MARGIN, 111, right, 135], 15, 600, ACCENT, DT_LEFT | DT_END_ELLIPSIS);
+            fill(dc, &rect([MARGIN, 160, right, 161]), TRACK);
+            fill(dc, &rect([0, 270 + extra(), SIZE.0, SIZE.1 + extra()]), SURFACE);
+            let detail = DT_LEFT | DT_END_ELLIPSIS;
+            text(dc, &activity, [MARGIN, 138, right, 158], 13, 400, SOFT, detail);
+            text(dc, super::tr("preload.description"), [MARGIN, 172, right, 192], 13, 400, DIM, detail);
+            text(dc, super::tr("preload.play_now_description"), [MARGIN, 192, right, 212], 13, 400, DIM, detail);
             if !log.is_empty() {
                 let shown = super::tr_format("preload.log", &[&log]);
                 text(dc, &shown, [MARGIN, 276 + extra(), right, 296 + extra()], 11, 400, DIM, DT_LEFT | DT_PATH_ELLIPSIS);
@@ -625,17 +645,8 @@ mod window {
                 small(dc, PAUSE, label, paused, hover == 7);
             }
             let (play_at, quit_at) = (lowered(PLAY), lowered(QUIT));
-            let play = rect(play_at);
-            fill(dc, &play, if hover == 1 { GREEN_HOT } else { GREEN });
-            text(dc, super::tr("preload.play_now"), play_at, 15, 600, INK, DT_CENTER | DT_VCENTER);
-            let quit = rect(quit_at);
-            if hover == 2 {
-                fill(dc, &quit, TRACK);
-            }
-            let edge = CreateSolidBrush(EDGE);
-            FrameRect(dc, &quit, edge);
-            DeleteObject(edge);
-            text(dc, super::tr("preload.quit"), quit_at, 15, 400, SOFT, DT_CENTER | DT_VCENTER);
+            small(dc, play_at, super::tr("preload.play_now"), true, hover == 1);
+            small(dc, quit_at, super::tr("preload.quit"), false, hover == 2);
         }
     }
 
@@ -724,6 +735,11 @@ mod window {
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 // The program's own icon (the first in its resources, `build.rs`).
                 hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
+                // Pick the small artwork at the caption's pixel size.
+                hIconSm: LoadImageW(
+                    instance, std::ptr::without_provenance(1), IMAGE_ICON,
+                    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED,
+                ),
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
             };
