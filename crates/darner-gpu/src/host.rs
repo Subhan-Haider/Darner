@@ -629,6 +629,7 @@ pub(crate) mod specs;
 pub(crate) mod temps;
 /// The benchmark record's row of every presented frame (`DARNER_BENCH_CSV`, `crate::bench`).
 pub(crate) mod frame_log;
+mod intervals;
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -15060,6 +15061,7 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    interval_changes: Vec<u32>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -15088,6 +15090,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            interval_changes: Vec::new(),
             caption: None,
             plots: Plots::new(),
         }
@@ -15100,30 +15103,25 @@ impl Meter {
     /// so what shows as uneven motion is the change from
     /// one time to the next.
     fn intervals_line(&mut self) {
-        let mut times = std::mem::take(&mut self.intervals);
-        if times.len() >= 2 {
-            let mut steps: Vec<u32> = times.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
-            times.sort_unstable();
-            steps.sort_unstable();
-            let at = |sorted: &[u32], share: f64| {
-                f64::from(sorted[((sorted.len() - 1) as f64 * share).round() as usize]) / 1e3
-            };
+        let n = self.intervals.len();
+        let window = intervals::summarize(&mut self.intervals, &mut self.interval_changes);
+        self.intervals.clear();
+        let Some(window) = window else { return };
+        let ms = |us| f64::from(us) / 1e3;
+        let [min, median, p95, p99, max] = window.times.map(ms);
+        if let Some(changes) = window.changes {
+            let [middle, high, largest] = changes.map(ms);
             tracing::info!(
-                "times between presents over {} frames: shortest {:.1} ms, median {:.1}, 95th percentile {:.1}, 99th \
-                 {:.1}, longest {:.1}; change from one to the next: median {:.1} ms, 95th percentile {:.1}, largest {:.1}",
-                times.len(),
-                at(&times, 0.0),
-                at(&times, 0.5),
-                at(&times, 0.95),
-                at(&times, 0.99),
-                at(&times, 1.0),
-                at(&steps, 0.5),
-                at(&steps, 0.95),
-                at(&steps, 1.0),
+                "times between presents over {n} frames: shortest {min:.1} ms, median {median:.1}, 95th percentile {p95:.1}, 99th {p99:.1}, longest {max:.1}; change from one to the next: median {middle:.1} ms, 95th percentile {high:.1}, largest {largest:.1}"
+            );
+        } else {
+            tracing::info!(
+                "times between presents over 1 frame: shortest {min:.1} ms, median {median:.1}, 95th percentile {p95:.1}, 99th {p99:.1}, longest {max:.1}"
             );
         }
-        times.clear();
-        self.intervals = times;
+        if window.above[0] != 0 {
+            tracing::info!("present intervals above 33.3/50/100/250/500/1000 ms: {:?}", window.above);
+        }
     }
 
     /// The benchmark record's row of the frame just presented (nothing
