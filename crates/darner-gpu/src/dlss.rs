@@ -2530,6 +2530,15 @@ mod tests {
 /// The report's line (diagnostics builds): what was counted since the last.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
+    // Startup only confirms the library loaded. Report the first observed
+    // successful NGX evaluation even when the detailed debug line is filtered.
+    // Sample without draining the interval counter used by the debug report.
+    static VERIFIED: std::sync::Once = std::sync::Once::new();
+    if !VERIFIED.is_completed() && EVALUATED.load(Relaxed) != 0 {
+        VERIFIED.call_once(|| {
+            tracing::info!(target: "darner_gpu::host", "DLSS: observed a successful NGX upscaling evaluation");
+        });
+    }
     if NGX.get().is_none() && !crate::fsr::ready(crate::ffx::Library::Amd) && !crate::fsr::ready(crate::ffx::Library::Ditto) {
         return;
     }

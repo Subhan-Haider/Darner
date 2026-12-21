@@ -78,7 +78,8 @@ pub(super) fn frame(presents: u64) {
         return;
     }
     r.last_paint = now;
-    let snapshot = r.snapshot(now, presents);
+    let detail = super::panels::shows(super::panels::Part::SmallDetail);
+    let snapshot = r.snapshot(now, presents, detail);
     let _ = r.to_paint.send(snapshot);
 }
 
@@ -96,14 +97,19 @@ pub(super) fn sized(size: super::perf::Size) {
 }
 
 impl Recorder {
-    fn snapshot(&mut self, now: f64, presents: u64) -> Snapshot {
+    fn snapshot(&mut self, now: f64, presents: u64, detail: bool) -> Snapshot {
         // Rates over the last paint's while.
         let (presents0, at0, frames) = self.counts;
         let secs = ((now - at0) / 1000.0).max(0.001);
         let title = f64::from(frames) / secs;
         let screen = (presents - presents0) as f64 / secs;
         self.counts = (presents, now, 0);
-        let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
+        // Keep the history warm, but skip allocating and selecting a tail for a hidden row.
+        let lows = if detail {
+            super::perf::frame_lows(self.minute.iter().map(|f| f.1))
+        } else {
+            None
+        };
         let (times, _, amd, streamline) = super::perf::generation();
         let (_, height) = output();
         Snapshot {
@@ -240,13 +246,14 @@ mod tests {
     /// The 1 % low is shown from 100 frames and includes the whole slow tail.
     #[test]
     fn low_needs_enough_frames() {
-        assert!(!recorder_with(0).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(1).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(99).snapshot(1000.0, 0).counted);
-        assert!(recorder_with(100).snapshot(1000.0, 0).counted);
+        assert!(!recorder_with(0).snapshot(1000.0, 0, true).counted);
+        assert!(!recorder_with(1).snapshot(1000.0, 0, true).counted);
+        assert!(!recorder_with(99).snapshot(1000.0, 0, true).counted);
+        assert!(recorder_with(100).snapshot(1000.0, 0, true).counted);
         let mut r = recorder_with(200);
         r.minute[0].1 = 90.0;
-        assert_eq!(r.snapshot(2000.0, 0).low1_fps, 20.0);
+        assert!(!r.snapshot(1500.0, 0, false).counted);
+        assert_eq!(r.snapshot(2000.0, 0, true).low1_fps, 20.0);
     }
 
     /// The panel over a grey picture, at several screens' sizes, written where

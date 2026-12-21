@@ -1,48 +1,85 @@
 # Darner
 
-Darner runs an Xbox Series title natively on Windows from files you supply: the title's own x86-64 code runs on the PC, and the console's system and graphics are provided by Darner.
+Darner is a compatibility layer that runs an Xbox Series title’s x86-64 code on Windows. It provides the system services, graphics translation and input handling that the title expects.
 
-**This repository contains no game files, code or assets.** You need your own copy of the game. Darner is not affiliated with or endorsed by the game's developer or publisher.
+**You need your own copy of the title.** This repository contains no game files, game assets or proprietary SDK binaries. Darner is independent of the title’s developer and publisher.
 
-> **Branch `base-next`:** Darner on its new base. It is being set up and has no release yet. Releases and support for players stay on `main` until it switches. See [CARRY.md](CARRY.md) for the features still to bring over and [PARITY.md](PARITY.md) for the checks before the switch.
+[Setup](#getting-started) · [Controls](#controls-and-display) · [Troubleshooting](#troubleshooting) · [Build](#building-from-source) · [Contribute](#contributing)
 
-- Repository: https://git.gtahub.st/TrustNo1/Darner
-- Help and bug reports: the Darner Fluxer server and the repository's issues (attach `darner zip-logs`).
+## Getting started
 
-## Local interface changes
+For a packaged build, start with the [release guide](docs/releases.md). For a local build, see [Building from source](#building-from-source). Linux users can consult the [Proton guide](docs/linux-proton.md).
 
-These changes belong to this working copy. Their status may differ from the upstream release.
+### Windows requirements
 
-| Area | Design | Verification |
-|---|---|---|
-| Controller prompts | The controller-only option remembers the last Xbox or PlayStation controller used. Keyboard and mouse events leave its button icons in place. | Compiled locally. Switching between physical controllers remains unverified. |
-| Performance overlay | A compact FPS counter and a rounded status panel show shader progress. The expanded view retains frame timing and diagnostic details. | Compiled locally. Visual review is pending. |
-| Shader preparation window | A white background, navy text, teal progress bar and rounded buttons replace the dark green palette. The title bar and heading use the [dragonfly logo](apps/darner/darner.ico). | Source and icon updated. The latest local build stopped before producing a new executable. |
+- Windows 10 or 11 on x64 and the [Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- A GPU and driver supporting DirectX Raytracing Tier 1.1.
+- Your unpacked title files, including the executable, its archives and graphics data. The [setup guide](docs/setup-and-quickstart.md) lists the required files and covers save migration.
 
-## Documentation
+### First launch
 
-| Guide | What it covers |
+1. Place the release `darner.exe` beside `game_scarlett_master.exe`. Keep the existing archives and data folders in place.
+2. Start `darner.exe`. Review any runtime download or driver profile prompts. An NVIDIA profile change can trigger a Windows administrator prompt.
+3. Open **F1** to check the display, input and console profile settings. Let shader preparation finish before judging performance.
+
+To keep the two executables in separate folders, use the explicit path example in the [setup guide](docs/setup-and-quickstart.md). Run `darner.exe --help` for the commands supported by your build.
+
+## Controls and display
+
+| Action | How it works |
 |---|---|
-| [Setup and save migration](docs/setup-and-quickstart.md) | Folder layout, `nv-profile`, `series-s` / `series-x`, laptop GPU choice, save transfers |
-| [Troubleshooting](docs/troubleshooting-and-crashes.md) | Exit codes and crash offsets |
-| [Controls and input](docs/controls-and-input.md) | Mouse and keyboard, DualSense, `controls.ini`, `mods\` |
-| [FAQ](docs/faq.md) | Common questions |
-| [Switches](docs/environment-variables.md) | Every `darner.exe` command and `DARNER_*` switch |
+| Open settings | Press **F1**. |
+| Toggle borderless fullscreen | Press **Alt+Enter**. Press it again to restore the previous window placement. |
+| Move between displays | In borderless mode, Darner adjusts the window to the destination monitor after a move, DPI change or display change. This controls window size independently of render resolution. |
+| Enable keyboard and mouse | In **F1 → Controls**, enable **Mouse & keyboard**. Click inside the window to capture the mouse. **F6** toggles capture. |
+| Switch between devices | With keyboard and mouse enabled in automatic mode, an active controller takes priority. Keyboard and mouse mapping resumes after 300 ms of controller inactivity or on disconnect. |
+| Choose button icons | Automatic prompts follow the active input. Controller-only prompts retain the last controller’s icons even when keyboard or mouse input is active. |
+| Use a racing wheel | On supported builds, the first wheel recognized by Windows Gaming Input supplies steering, throttle and brake while in the driver’s seat. Center the wheel and release the pedals to return to normal controls. |
 
-## Folders
+The wheel mapping does not provide force feedback, clutch or gear shifting. Physical wheel operation and transitions between two physical displays still need hardware verification.
 
-- Saves and settings: `%LOCALAPPDATA%\darner\data` (the same place as earlier Darner builds, so saves carry over).
-- Caches: `%LOCALAPPDATA%\darner\cache-next`. This is not `cache`, because earlier Darner builds keep other formats there.
+See the [input guide](docs/controls-and-input.md) for layouts, rebinding, DualSense support and mouse sensitivity. The [example controls file](docs/controls.example.ini) illustrates the available settings.
 
-## Building from Source
+### On-screen indicators
 
-Requirements: Windows 10/11 x64, Rust (`stable`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
+The compact frame counter shows the current FPS. During pipeline preparation, a separate panel shows the current stage, percentage and a teal progress bar. The expanded performance panel provides frame timing and diagnostic details. The shader preparation window uses a light theme with the [Darner icon](apps/darner/darner.ico).
+
+## Settings, saves and logs
+
+These are the default Windows locations. Launchers can override them. Check `darner.exe config` before moving files or collecting logs.
+
+| Location | Contents |
+|---|---|
+| `%LOCALAPPDATA%\darner\data` | Per-title saves and settings, including `settings.ini` and `menu_style.ini` |
+| `%LOCALAPPDATA%\darner\cache-next` | Generated caches for the newer base. Older builds use a different cache format. |
+| `%LOCALAPPDATA%\darner\logs` | Session logs with startup configuration, timing and errors |
+| `controls.ini` | Input layout and bindings. Its location depends on the launch directory and configuration. |
+
+Back up the data directory before migrating saves. Keep saves separate from generated caches. See the [environment reference](docs/environment-variables.md) for path overrides and command-line options.
+
+See the [frame delivery investigation](docs/frame-delivery.md) for measured results, CSV analysis and offline dashboards. The [Windows sampler](docs/darner-sampler.md) records memory pressure and device activity.
+
+## Troubleshooting
+
+| Symptom | First check |
+|---|---|
+| Executable or data missing | Check the path reported by `config` against the [required folder layout](docs/setup-and-quickstart.md). |
+| Startup exits with code 78 | Check DirectX Raytracing support and which GPU Windows selected. |
+| Keyboard or mouse does nothing | Check that mouse and keyboard input is enabled, the window has focus and the launcher has not forced controller-only input. |
+| Uneven motion or input delay | Compare frame times, especially the 99th percentile, in the same scene after shader preparation. Record memory use and change one setting at a time. |
+| GPU device removed or hung | Save the log before changing settings. For `0x887A0005` or `0x887A0006`, follow the [GPU diagnostic steps](docs/troubleshooting-and-crashes.md) to collect DRED data. The exit code alone does not identify the cause. |
+
+For a reproducible problem, record the build commit, OS, GPU and driver, console profile, cache state, overrides and steps to reproduce. Run `darner.exe zip-logs` and review the archive before sharing it. Search existing [Forgejo issues](https://git.gtahub.st/TrustNo1/Darner/issues) first.
+
+More help is available in the [FAQ](docs/faq.md), [troubleshooting guide](docs/troubleshooting-and-crashes.md) and Darner Fluxer server.
+
+## Building from source
+
+Install Rust through rustup, Visual Studio 2022 C++ Build Tools and the Windows SDK with `dxc.exe`. The [toolchain file](rust-toolchain.toml) pins Rust 1.98.1 and the x64 Windows MSVC target. Run these commands from the repository root in PowerShell.
 
 ```powershell
-$env:RUSTUP_TOOLCHAIN = 'stable'
-cargo test --workspace
-cargo build --release -p darner
-# Then run target\release\darner.exe where it is, or copy it beside the release darner.exe you play with
+cargo build --locked --release -p darner
+& .\target\release\darner.exe --help
 ```
 
 ### Running a source build in place
@@ -69,7 +106,39 @@ $env:DARNER_UPSCALER  = 'dlss'
 & .\target\release\darner.exe run "C:\path\to\game_scarlett_master.exe" --execute --console series-s
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for PR rules.
+## Automatic Gradle cleanup in the local Windows launcher
+
+The local `Play Darner.cmd` launcher starts `IdleGradle.ps1` to free memory while Darner runs. Both files live outside this repository. Running `darner.exe` directly skips cleanup.
+
+The helper checks once a minute and exits when Darner closes. It requests a shutdown only when Gradle reports a single running daemon for that version, its process ID matches Android Studio's Gradle daemon, and its status is `IDLE`. It skips busy or ambiguous results. It does not directly stop Kotlin or close Android Studio.
+
+**To disable cleanup**, close the launcher and change `call :guard` to `call :launch` in `Play Darner.cmd`. Restore `call :guard` to enable it again. If you run Android builds alongside Darner, consider disabling cleanup because a build can start between the status check and Gradle's version-wide `--stop` command.
+
+## Repository map
+
+| Path | Purpose |
+|---|---|
+| [apps/darner](apps/darner) | Command-line entry point, startup and runtime setup |
+| [crates/darner-hle](crates/darner-hle) | System services, settings and input devices |
+| [crates/darner-gpu](crates/darner-gpu) | Graphics execution, presentation and overlays |
+| [crates/darner-shader](crates/darner-shader) | Shader translation |
+| [shaders](shaders) | Shader sources, including replacements |
+| [locales](locales) | Translated interface strings |
+| [docs](docs) | Setup, configuration, diagnostics and platform guides |
+
+For background on the base transition, see [CARRY.md](CARRY.md) and [PARITY.md](PARITY.md). Local changes can differ from the [upstream Forgejo repository](https://git.gtahub.st/TrustNo1/Darner).
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before opening an issue or pull request. Keep each change focused, include a regression test for bug fixes and explain any shader cache impact. Run the project checks locally before submitting a pull request.
+
+```powershell
+cargo test --workspace
+cargo check --workspace --features diagnostics
+cargo build --release -p darner
+```
+
+Report the commit tested and distinguish automated checks from hardware tests. Keep binaries, game content, keys and proprietary SDKs out of Git.
 
 ## Licence and credits
 

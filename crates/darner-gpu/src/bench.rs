@@ -149,7 +149,7 @@
 //! | title_copies_mb | MB | title memory copied into live host copies | `shadow::live_copies()[1]` |
 //! | staging_mb | MB | staging buffers alive | `texture::live_staging_bytes()` |
 //! | proc_private_mb, proc_ws_mb | MB | private commit, working set; every 16th row | `K32GetProcessMemoryInfo` |
-//! | sys_avail_phys_mb, sys_commit_left_mb, sys_commit_limit_mb | MB | free RAM, commit left under the current limit, the current limit (no pagefile growth); every 32nd row | `GlobalMemoryStatusEx` |
+//! | sys_avail_phys_mb, sys_commit_left_mb, sys_commit_limit_mb | MB | available RAM, system commit headroom and current system commit limit; every 32nd row | `K32GetPerformanceInfo` |
 //! | host_pressured | 0/1 | the layer's PC-memory pressure flag | `residency::pressured()` |
 //! | upload_refused | 0/1 | uploads held after an allocation failure | `residency::upload_refused()` |
 //! | alloc_failed | count, Δ | phase 2, empty | (reserved) |

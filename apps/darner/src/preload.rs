@@ -802,7 +802,9 @@ mod tests {
     fn a_silent_child_is_killed_by_the_watchdog() {
         #[cfg(windows)]
         let command = {
-            let mut c = Command::new("powershell");
+            let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            let mut c = Command::new(shell);
             c.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 20"]);
             c
         };

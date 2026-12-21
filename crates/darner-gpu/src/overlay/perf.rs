@@ -407,6 +407,28 @@ mod sampler {
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
+    /// The same trailing window as the lows. A long frame is one sample,
+    /// even when it spans multiple seconds. No extra per-frame history.
+    fn pacing_label(times: &VecDeque<f32>, total_ms: f32) -> Option<String> {
+        if times.is_empty() || total_ms <= 0.0 {
+            return None;
+        }
+        let average = times.len() as f32 * 1000.0 / total_ms;
+        let slow = times.iter().filter(|&&ms| ms > 100.0).count();
+        Some(format!("{average:.1} FPS / {slow}"))
+    }
+
+    #[test]
+    fn pacing_counts_strictly_slow_intervals_in_the_current_window() {
+        let mut frames = VecDeque::new();
+        assert_eq!(pacing_label(&frames, 0.0), None);
+        frames.extend([200.0, 100.0, 75.0]);
+        assert_eq!(pacing_label(&frames, 375.0).as_deref(), Some("8.0 FPS / 1"));
+        frames.pop_front();
+        frames.push_back(25.0);
+        assert_eq!(pacing_label(&frames, 200.0).as_deref(), Some("15.0 FPS / 0"));
+    }
+
     /// The samples of the presents' count the presented rate is over (the
     /// last second's, at [`REFRESH`]).
     const PRESENT_SAMPLES: usize = 5;
@@ -818,6 +840,9 @@ mod sampler {
                     StatRow::Metric { label: t("perf.fps").to_uppercase(), value: format!("{fps:.1}"), color: theme::CYAN, bold: true, small: false },
                     metric(t("perf.frame"), format!("{frame_ms:.1} MS"), theme::TEXT),
                 ];
+                if let Some(value) = pacing_label(&self.minute, self.minute_ms) {
+                    g.push(metric("AVG / >100 MS", value, theme::MUTED));
+                }
                 match super::frame_lows(self.minute.iter().copied()) {
                     Some([one, tenth, longest]) => {
                         g.push(metric(t("perf.1pct_low"), format!("{:.1} FPS", 1000.0 / one.max(0.001)), theme::TEXT));
@@ -1228,6 +1253,9 @@ mod sampler {
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
+            if let Some(value) = pacing_label(&self.minute, self.minute_ms) {
+                rows.push(line("AVG / >100 MS", value, Tone::Dim));
+            }
             if let Some([one, tenth, longest]) = super::frame_lows(self.minute.iter().copied()) {
                 rows.push(line(darner_core::i18n::text("perf.1pct_low"), rate_and_time(one), Tone::Value));
                 rows.push(line(darner_core::i18n::text("perf.01pct_low"), rate_and_time(tenth), Tone::Value));
