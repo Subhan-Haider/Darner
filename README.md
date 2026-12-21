@@ -57,6 +57,8 @@ These are the default Windows locations. Launchers can override them. Check `dar
 
 Back up the data directory before migrating saves. Keep saves separate from generated caches. See the [environment reference](docs/environment-variables.md) for path overrides and command-line options.
 
+See the [frame delivery investigation](docs/frame-delivery.md) for measured results, CSV analysis and offline dashboards. The [Windows sampler](docs/darner-sampler.md) records memory pressure and device activity.
+
 ## Troubleshooting
 
 | Symptom | First check |
