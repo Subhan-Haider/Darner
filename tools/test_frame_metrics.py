@@ -24,6 +24,15 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["frames_above_ms"]["100"], 0)
         self.assertIsNone(r["low_1pct_fps"])
 
+    def test_sparse_memory_and_wait_attribution(self):
+        data = self.header.rstrip() + ",shader_misses\n1,0,0,,,,0\n2,20,0,34,200,1,1\n3,250,0,,,200,2\n4,300,0,,,1,0"
+        result = analyze(io.StringIO(data))
+        self.assertEqual(result["counters"]["shader_misses"], 3)
+        a, b = result["over_100ms"]
+        self.assertEqual(a["dominant_timer_candidate"], "waited_card_ms")
+        self.assertIsNone(b["dominant_timer_candidate"])
+        self.assertEqual(b["prior_samples"]["proc_ws_mb"], {"age_rows": 2, "mb": 34})
+
     def test_reject_malformed(self):
         for data in ["", "2,nan,0,,,", "2,1,0", "2,1,0,,,\n2,1,0,,,"]:
             with self.assertRaises(ValueError):
