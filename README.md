@@ -19,6 +19,14 @@ These changes belong to this working copy. Their status may differ from the upst
 | Performance overlay | A compact FPS counter and a rounded status panel show shader progress. The expanded view retains frame timing and diagnostic details. | Compiled locally. Visual review is pending. |
 | Shader preparation window | A white background, navy text, teal progress bar and rounded buttons replace the dark green palette. The title bar and heading use the [dragonfly logo](apps/darner/darner.ico). | Source and icon updated. The latest local build stopped before producing a new executable. |
 
+## Automatic Gradle cleanup in the local Windows launcher
+
+The local `Play Darner.cmd` launcher starts `IdleGradle.ps1` to free memory while Darner runs. Both files live outside this repository. Running `darner.exe` directly skips cleanup.
+
+The helper checks once a minute and exits when Darner closes. It requests a shutdown only when Gradle reports a single running daemon for that version, its process ID matches Android Studio's Gradle daemon, and its status is `IDLE`. It skips busy or ambiguous results. It does not directly stop Kotlin or close Android Studio.
+
+**To disable cleanup**, close the launcher and change `call :guard` to `call :launch` in `Play Darner.cmd`. Restore `call :guard` to enable it again. If you run Android builds alongside Darner, consider disabling cleanup because a build can start between the status check and Gradle's version-wide `--stop` command.
+
 ## Documentation
 
 | Guide | What it covers |
