@@ -191,15 +191,36 @@ pub(crate) fn process_memory() -> (u64, u64) {
     (c.WorkingSetSize as u64, c.PagefileUsage as u64)
 }
 
-/// The PC's memory: free RAM, commit left under the current limit, the
-/// current limit; `None` when it could not be asked.
+/// System-wide figures in bytes. GlobalMemoryStatusEx can cap both commit
+/// figures at the calling process's limits, even when the system has room.
 fn system_memory() -> Option<[u64; 3]> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: plain data the call fills in.
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: a sized structure.
-    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some([m.ullAvailPhys, m.ullAvailPageFile, m.ullTotalPageFile])
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+    };
+    let size = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    let mut info = PERFORMANCE_INFORMATION {
+        cb: size,
+        ..Default::default()
+    };
+    // SAFETY: the writable structure and its size match PERFORMANCE_INFORMATION.
+    if unsafe { K32GetPerformanceInfo(&mut info, size) } == 0 {
+        return None;
+    }
+    system_bytes(&info)
+}
+
+fn system_bytes(
+    info: &windows_sys::Win32::System::ProcessStatus::PERFORMANCE_INFORMATION,
+) -> Option<[u64; 3]> {
+    if info.PageSize == 0 || info.CommitLimit == 0 {
+        return None;
+    }
+    let bytes = |pages: usize| (pages as u64).saturating_mul(info.PageSize as u64);
+    Some([
+        bytes(info.PhysicalAvailable),
+        bytes(info.CommitLimit.saturating_sub(info.CommitTotal)),
+        bytes(info.CommitLimit),
+    ])
 }
 
 /// The live sources of a row: run totals for the Δ columns, and gauges.
@@ -295,6 +316,23 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn system_memory_converts_pages_and_clamps_exhausted_commit() {
+        use windows_sys::Win32::System::ProcessStatus::PERFORMANCE_INFORMATION;
+        let mut info = PERFORMANCE_INFORMATION {
+            PageSize: 8192,
+            PhysicalAvailable: 7,
+            CommitTotal: 19,
+            CommitLimit: 22,
+            ..Default::default()
+        };
+        assert_eq!(system_bytes(&info), Some([57_344, 24_576, 180_224]));
+        info.CommitTotal = 23;
+        assert_eq!(system_bytes(&info), Some([57_344, 0, 180_224]));
+        info.PageSize = 0;
+        assert_eq!(system_bytes(&info), None);
+    }
 
     fn shown(present: u64) -> Presented {
         Presented { present, first: 0, retry: None, call_us: Some(1_250) }
