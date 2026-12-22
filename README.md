@@ -4,7 +4,27 @@ Darner is a compatibility layer that runs an Xbox Series title’s x86-64 code o
 
 **You need your own copy of the title.** This repository contains no game files, game assets or proprietary SDK binaries. Darner is independent of the title’s developer and publisher.
 
-[Setup](#getting-started) · [Controls](#controls-and-display) · [Troubleshooting](#troubleshooting) · [Build](#building-from-source) · [Contribute](#contributing)
+[Dashboard](#performance-dashboard) · [Setup](#getting-started) · [Controls](#controls-and-display) · [Troubleshooting](#troubleshooting) · [Build](#building-from-source) · [Contribute](#contributing)
+
+## Performance dashboard
+
+![Sample Darner overview with 120 timing windows and four windows above 100 ms](docs/images/frame-overview.svg)
+
+![Frame interval spikes and GPU activity across the same sample session](docs/images/frame-charts.svg)
+
+*Illustrative data from a synthetic session.* Each bar represents one reporting window. Four windows contain a frame longer than 100 ms. Each of those windows could contain several slow frames.
+
+### Generate your own report
+
+From the repository root, run these commands in PowerShell with Python 3.11 or newer. Both tools use the Python standard library and write new files. Choose fresh filenames if you already have a report.
+
+```powershell
+python -B tools/darner_report.py "$env:LOCALAPPDATA\darner\logs" --json sessions.json
+python -B tools/darner_dashboard.py sessions.json dashboard.html
+Invoke-Item .\dashboard.html
+```
+
+The report opens locally in your browser. For memory and CPU readings, see the [Windows sampler](docs/darner-sampler.md). For comparisons between runs, see [frame capture and analysis](docs/frame-delivery.md).
 
 ## Getting started
 
